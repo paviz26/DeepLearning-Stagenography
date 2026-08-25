@@ -8,10 +8,13 @@ class Config:
         Path(__file__).parent.parent.parent / "dataset" / "DIV2K_train_LR_bicubic_X2" / "DIV2K_train_LR_bicubic/X2")
     IMAGE_SIZE: int = 128
     BLOCK_SIZE: int = 8
-    BATCH_SIZE: int = 8
+    BATCH_SIZE: int = 4
     # Keep the default portable.  Multiprocessing workers can fail in
     # notebooks, IDEs, containers, and restricted environments.
-    NUM_WORKERS: int = 0
+    NUM_WORKERS: int = 4
+    # Keep the complete source-image dataset on the GPU as uint8 tensors.
+    # This is intended for GPUs with enough free VRAM for the full dataset.
+    PRELOAD_DATA_TO_VRAM: bool = True
     EPOCHS: int = 100
     LEARNING_RATE: float = 1e-4
     WEIGHT_DECAY: float = 1e-5

@@ -1,12 +1,11 @@
 import argparse
 from pathlib import Path
 import torch
-from torch.utils.data import DataLoader
 from config import CFG
 from dataset import DIV2KPairDataset, split_paths
 from models import DCTUNetSteganography
 from attacks import AttackPipeline
-from train import run_epoch
+from train import make_loader, preload_dataset_to_vram, run_epoch
 from utils.checkpoint import load_checkpoint
 
 def main():
@@ -18,10 +17,8 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     _, _, test_paths = split_paths(CFG.DATASET_DIR, CFG.SEED)
     ds = DIV2KPairDataset(test_paths, CFG.IMAGE_SIZE, False, CFG.SEED)
-    loader = DataLoader(ds, batch_size=CFG.BATCH_SIZE, shuffle=False,
-                        num_workers=CFG.NUM_WORKERS,
-                        pin_memory=torch.cuda.is_available(),
-                        persistent_workers=CFG.NUM_WORKERS > 0)
+    ds = preload_dataset_to_vram(ds, device, "Test split")
+    loader = make_loader(ds, shuffle=False)
     model = DCTUNetSteganography(CFG.DCT_COEFFS, CFG.BASE_CHANNELS, CFG.ALPHA).to(device)
     load_checkpoint(args.checkpoint, model, None, device)
     attack = AttackPipeline(CFG.ATTACK_PROBABILITY)

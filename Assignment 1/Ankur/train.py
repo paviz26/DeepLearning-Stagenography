@@ -29,15 +29,27 @@ def device_info():
 
 
 def make_loader(ds, shuffle):
+    num_workers = 0 if ds.is_device_resident else CFG.NUM_WORKERS
     kwargs = dict(
         batch_size=CFG.BATCH_SIZE,
         shuffle=shuffle,
-        num_workers=CFG.NUM_WORKERS,
-        pin_memory=torch.cuda.is_available(),
+        num_workers=num_workers,
+        # Pinning only applies to CPU tensors. Device-resident samples already
+        # bypass the host-to-device copy entirely.
+        pin_memory=torch.cuda.is_available() and not ds.is_device_resident,
     )
-    if CFG.NUM_WORKERS > 0:
+    if num_workers > 0:
         kwargs["persistent_workers"] = True
     return DataLoader(ds, **kwargs)
+
+
+def preload_dataset_to_vram(ds, device, name):
+    """Optionally stage an entire split in VRAM before loader construction."""
+    if not (CFG.PRELOAD_DATA_TO_VRAM and device.type == "cuda"):
+        return ds
+    ds.preload_to(device)
+    print(f"{name} staged in VRAM: {ds.resident_bytes / 1024 ** 3:.2f} GiB (uint8)")
+    return ds
 
 
 def run_epoch(model, loader, device, optimizer=None, attack_pipeline=None, training=False):
@@ -123,6 +135,9 @@ def main():
     train_ds = DIV2KPairDataset(train_paths, CFG.IMAGE_SIZE, True, CFG.SEED)
     val_ds = DIV2KPairDataset(val_paths, CFG.IMAGE_SIZE, False, CFG.SEED)
     test_ds = DIV2KPairDataset(test_paths, CFG.IMAGE_SIZE, False, CFG.SEED)
+    train_ds = preload_dataset_to_vram(train_ds, device, "Train split")
+    val_ds = preload_dataset_to_vram(val_ds, device, "Validation split")
+    test_ds = preload_dataset_to_vram(test_ds, device, "Test split")
     train_loader = make_loader(train_ds, True)
     val_loader = make_loader(val_ds, False)
     test_loader = make_loader(test_ds, False)
