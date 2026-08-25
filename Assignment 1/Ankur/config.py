@@ -1,0 +1,44 @@
+from dataclasses import dataclass, asdict
+from pathlib import Path
+
+
+@dataclass
+class Config:
+    DATASET_DIR: str = str(
+        Path(__file__).parent.parent.parent / "dataset" / "DIV2K_train_LR_bicubic_X2" / "DIV2K_train_LR_bicubic/X2")
+    IMAGE_SIZE: int = 128
+    BLOCK_SIZE: int = 8
+    BATCH_SIZE: int = 8
+    NUM_WORKERS: int = 4
+    EPOCHS: int = 100
+    LEARNING_RATE: float = 1e-4
+    WEIGHT_DECAY: float = 1e-5
+    ALPHA: float = 0.10
+    LAMBDA_SECRET: float = 1.0
+    LAMBDA_COVER: float = 1.0
+    BASE_CHANNELS: int = 32
+    SEED: int = 42
+    USE_ATTACKS: bool = False
+    ATTACK_PROBABILITY: float = 0.5
+    SAVE_SAMPLE_EVERY: int = 5
+    NUM_VAL_SAMPLES: int = 8
+    BEST_METRIC: str = "secret_psnr"
+    CHECKPOINT_DIR: str = "results/checkpoints"
+    RESULTS_DIR: str = "results"
+    PLOTS_DIR: str = "results/plots"
+    SAMPLES_DIR: str = "results/samples"
+    METRICS_CSV: str = "results/metrics.csv"
+    RESUME: str = ""
+    ENABLE_COMPILE: bool = True
+
+    # Middle-frequency JPEG-like/DCT mask. DC coefficient (0, 0) is excluded.
+    DCT_COEFFS: tuple = (
+        (1, 2), (2, 1), (2, 2), (2, 3), (3, 2), (3, 3)
+    )
+
+
+CFG = Config()
+
+
+def config_dict():
+    return asdict(CFG)
