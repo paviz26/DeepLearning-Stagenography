@@ -15,6 +15,10 @@ def psnr(x, y, max_val=1.0):
 
 
 def _ssim_per_channel(x, y, window_size=11, sigma=1.5, data_range=1.0):
+    # Model outputs may be float16 when called under CUDA autocast, while
+    # metric kernels/windows are built in float32.  SSIM is a logging metric,
+    # so calculate it in float32 for consistent and stable results.
+    x, y = x.float(), y.float()
     channels = x.shape[1]
     coords = torch.arange(window_size, device=x.device, dtype=x.dtype) - (window_size - 1) / 2
     g = torch.exp(-(coords ** 2) / (2 * sigma ** 2))

@@ -9,7 +9,9 @@ class Config:
     IMAGE_SIZE: int = 128
     BLOCK_SIZE: int = 8
     BATCH_SIZE: int = 8
-    NUM_WORKERS: int = 4
+    # Keep the default portable.  Multiprocessing workers can fail in
+    # notebooks, IDEs, containers, and restricted environments.
+    NUM_WORKERS: int = 0
     EPOCHS: int = 100
     LEARNING_RATE: float = 1e-4
     WEIGHT_DECAY: float = 1e-5
@@ -29,7 +31,9 @@ class Config:
     SAMPLES_DIR: str = "results/samples"
     METRICS_CSV: str = "results/metrics.csv"
     RESUME: str = ""
-    ENABLE_COMPILE: bool = True
+    # Compilation is opt-in because it has substantial startup overhead on CPU
+    # and is not available in every PyTorch installation.
+    ENABLE_COMPILE: bool = False
 
     # Middle-frequency JPEG-like/DCT mask. DC coefficient (0, 0) is excluded.
     DCT_COEFFS: tuple = (

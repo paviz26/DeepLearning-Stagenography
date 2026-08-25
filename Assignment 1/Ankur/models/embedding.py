@@ -19,5 +19,11 @@ class DCTEmbeddingNetwork(nn.Module):
         # Expand the 8x8 mask over the complete image and keep embedding
         # restricted to the configured middle-frequency coefficients.
         H, W = dct_cover.shape[-2:]
-        full_mask = mask.repeat(1, 1, H // 8, W // 8)
+        # Tile the 8x8 coefficient mask in block layout, preserving the
+        # coefficient position inside every spatial block.
+        full_mask = (
+            mask.view(1, 1, 1, 8, 1, 8)
+            .expand(1, 1, H // 8, 8, W // 8, 8)
+            .reshape(1, 1, H, W)
+        )
         return residual * full_mask

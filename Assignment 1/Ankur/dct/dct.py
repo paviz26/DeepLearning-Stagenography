@@ -38,7 +38,12 @@ def block_dct(x: torch.Tensor) -> torch.Tensor:
     Cmat = _dct_matrix(8, x.device, x.dtype)
     blocks = x.unfold(2, 8, 8).unfold(3, 8, 8)  # B,C,HB,WB,8,8
     blocks = blocks.contiguous()
-    return torch.einsum("ij,bcxyjk,kl->bcxyil", Cmat, blocks, Cmat.transpose(0, 1)).reshape(B, C, H, W)
+    transformed = torch.einsum(
+        "ij,bcxyjk,kl->bcxyil", Cmat, blocks, Cmat.transpose(0, 1)
+    )
+    # Unfold stores block rows/columns before within-block rows/columns.
+    # Interleave those dimensions before flattening back to image layout.
+    return transformed.permute(0, 1, 2, 4, 3, 5).reshape(B, C, H, W)
 
 
 def block_idct(X: torch.Tensor) -> torch.Tensor:
@@ -47,8 +52,8 @@ def block_idct(X: torch.Tensor) -> torch.Tensor:
     B, C, H, W = X.shape
     Cmat = _dct_matrix(8, X.device, X.dtype)
     blocks = X.unfold(2, 8, 8).unfold(3, 8, 8).contiguous()
-    out = torch.einsum("ji,bcxyjk,kl->bcxyil", Cmat, blocks, Cmat).reshape(B, C, H, W)
-    return out
+    transformed = torch.einsum("ji,bcxyjk,kl->bcxyil", Cmat, blocks, Cmat)
+    return transformed.permute(0, 1, 2, 4, 3, 5).reshape(B, C, H, W)
 
 
 class DCT8x8(nn.Module):
