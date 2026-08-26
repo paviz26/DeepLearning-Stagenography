@@ -90,12 +90,21 @@ def _plot(rows, directory):
 def _save_samples(cover, secret, out, directory, epoch):
     root = Path(directory) / f"epoch_{epoch:03d}"
     root.mkdir(parents=True, exist_ok=True)
-    values = {"cover": cover, "secret": secret, "stego": out["stego"].cpu(),
-              "recovered_secret": out["recovered_secret"].cpu(),
-              "cover_stego_residual": (cover - out["stego"].cpu()).abs() * 8,
-              "secret_recovery_residual": (secret - out["recovered_secret"].cpu()).abs() * 8}
+    cover_cpu = cover.detach().cpu().float()
+    secret_cpu = secret.detach().cpu().float()
+    stego_cpu = out["stego"].detach().cpu().float()
+    rec_secret_cpu = out["recovered_secret"].detach().cpu().float()
+    values = {
+        "cover": cover_cpu,
+        "secret": secret_cpu,
+        "stego": stego_cpu,
+        "recovered_secret": rec_secret_cpu,
+        "cover_stego_residual": (cover_cpu - stego_cpu).abs() * 8,
+        "secret_recovery_residual": (secret_cpu - rec_secret_cpu).abs() * 8,
+    }
     for name, value in values.items(): save_image(value[:1].clamp(0, 1), root / f"{name}.png")
     save_comparison(list(values.values()), root / "comparison.png", [x.replace("_", " ").title() for x in values])
+
 
 
 def main():
