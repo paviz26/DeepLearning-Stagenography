@@ -9,6 +9,16 @@ def mse(x, y):
 
 
 @torch.no_grad()
+def mae(x, y):
+    return F.l1_loss(x, y).item()
+
+
+@torch.no_grad()
+def rmse(x, y):
+    return math.sqrt(mse(x, y))
+
+
+@torch.no_grad()
 def psnr(x, y, max_val=1.0):
     value = F.mse_loss(x, y).clamp_min(1e-12)
     return float(10.0 * torch.log10((max_val ** 2) / value).item())
@@ -46,6 +56,8 @@ def ssim(x, y):
 def batch_metrics(target, prediction):
     return {
         "mse": mse(target, prediction),
+        "mae": mae(target, prediction),
+        "rmse": rmse(target, prediction),
         "psnr": psnr(target, prediction),
         "ssim": ssim(target, prediction),
     }
