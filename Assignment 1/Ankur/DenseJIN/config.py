@@ -28,9 +28,12 @@ class DenseJINConfig:
     distance: str = "l1"
     seed: int = 42
     device: str = "auto"
+    use_amp: bool = True
+    amp_dtype: str = "float16"  # "float16" or "bfloat16"
     checkpoint: str = ""
     save_every: int = 1_000
     debug_shapes: bool = False
 
     def asdict(self):
         return asdict(self)
+

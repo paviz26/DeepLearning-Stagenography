@@ -221,3 +221,4 @@ __marimo__/
 /playbook.ipynb
 /dataset/
 *.png
+*.pth

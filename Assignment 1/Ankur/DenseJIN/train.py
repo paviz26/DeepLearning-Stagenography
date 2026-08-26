@@ -11,9 +11,15 @@ from commons.metrics.metrics import batch_metrics
 from commons.utils.checkpoint import save_checkpoint
 from commons.utils.seed import set_seed
 from commons.utils.visualization import save_comparison
-from config import DenseJINConfig
-from model import DenseJIN
-from losses import DenseJINLoss
+try:
+    from .config import DenseJINConfig
+    from .model import DenseJIN
+    from .losses import DenseJINLoss
+except ImportError:
+    from config import DenseJINConfig
+    from model import DenseJIN
+    from losses import DenseJINLoss
+
 
 PYTORCH_CUDA_ALLOC_CONF = True
 
@@ -27,17 +33,28 @@ def _metrics(cover, secret, output):
     return {f"cover_stego_{k}": v for k, v in c.items()} | {f"secret_recovered_{k}": v for k, v in s.items()}
 
 
-def _epoch(model, loader, loss_fn, device, optimizer=None, limit=None):
+def _epoch(model, loader, loss_fn, device, optimizer=None, scaler=None, use_amp=False, amp_dtype=torch.float16, limit=None):
     train = optimizer is not None
     model.train(train)
     totals, count = {}, 0
     for i, (cover, secret) in enumerate(loader):
         if limit and i >= limit: break
-        cover, secret = cover.to(device), secret.to(device)
+        cover, secret = cover.to(device, non_blocking=True), secret.to(device, non_blocking=True)
         if train: optimizer.zero_grad(set_to_none=True)
-        out = model(cover, secret)
-        loss, parts = loss_fn(cover, secret, out["stego"], out["recovered_secret"])
-        if train: loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(), 5.); optimizer.step()
+        with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp and device.type == "cuda"):
+            out = model(cover, secret)
+            loss, parts = loss_fn(cover, secret, out["stego"], out["recovered_secret"])
+        if train:
+            if scaler is not None and scaler.is_enabled():
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 5.)
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 5.)
+                optimizer.step()
         values = {k: float(v) for k, v in parts.items()} | _metrics(cover, secret, out)
         n = cover.shape[0];
         count += n
@@ -90,28 +107,40 @@ def main():
     parser.add_argument("--blocks", type=int)
     parser.add_argument("--num-workers", type=int)
     parser.add_argument("--overfit", action="store_true")
+    parser.add_argument("--no-amp", action="store_true", help="Disable AMP (fp16)")
+    parser.add_argument("--amp-dtype", type=str, choices=["float16", "bfloat16"], default=None, help="Precision for AMP")
     args = parser.parse_args()
     cfg = DenseJINConfig()
     for key, value in {"dataset_dir": args.dataset_dir, "epochs": args.epochs, "image_size": args.image_size,
                        "batch_size": args.batch_size, "num_blocks": args.blocks,
                        "num_workers": args.num_workers}.items():
         if value is not None: cfg = replace(cfg, **{key: value})
+    if args.no_amp:
+        cfg = replace(cfg, use_amp=False)
+    if args.amp_dtype:
+        cfg = replace(cfg, amp_dtype=args.amp_dtype)
     set_seed(cfg.seed)
     device = _device(cfg.device)
+    amp_dtype = torch.bfloat16 if cfg.amp_dtype == "bfloat16" else torch.float16
+    use_amp = cfg.use_amp and device.type == "cuda"
+    scaler = torch.amp.GradScaler("cuda", enabled=(use_amp and amp_dtype == torch.float16))
+
     paths = split_image_paths(cfg.dataset_dir, cfg.seed)
     train_p, val_p, _ = paths
     if args.overfit: train_p = val_p = train_p[:min(8, len(train_p))]
+    pin_memory = device.type == "cuda"
     loaders = [DataLoader(ImagePairDataset(p, cfg.image_size, train=is_train, seed=cfg.seed), batch_size=cfg.batch_size,
-                          shuffle=is_train, num_workers=cfg.num_workers) for p, is_train in
+                          shuffle=is_train, num_workers=cfg.num_workers, pin_memory=pin_memory) for p, is_train in
                ((train_p, True), (val_p, False))]
     model = DenseJIN(cfg.image_channels, cfg.num_blocks, cfg.dense_growth, cfg.dense_layers, cfg.nium_base_channels,
                      cfg.clamp).to(device);
-    loss_fn = DenseJINLoss(cfg.lambda_emb, cfg.lambda_ext, cfg.lambda_freq, cfg.distance)
+    loss_fn = DenseJINLoss(cfg.lambda_emb, cfg.lambda_ext, cfg.lambda_freq, cfg.distance).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     sched = torch.optim.lr_scheduler.StepLR(opt, cfg.lr_halve_every, gamma=.5)
     history = []
     for epoch in range(1, cfg.epochs + 1):
-        train, val = _epoch(model, loaders[0], loss_fn, device, opt), _epoch(model, loaders[1], loss_fn, device)
+        train = _epoch(model, loaders[0], loss_fn, device, opt, scaler=scaler, use_amp=use_amp, amp_dtype=amp_dtype)
+        val = _epoch(model, loaders[1], loss_fn, device, scaler=None, use_amp=use_amp, amp_dtype=amp_dtype)
         row = {"epoch": epoch} | {f"train_{k}": v for k, v in train.items()} | {f"val_{k}": v for k, v in val.items()}
         history.append(row)
         _write(history, Path(cfg.results_dir) / "metrics" / "history.csv")
@@ -121,9 +150,12 @@ def main():
         sched.step()
         with torch.no_grad():
             c, s = next(iter(loaders[1]));
-            out = model(c.to(device), s.to(device));
+            c, s = c.to(device), s.to(device)
+            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                out = model(c, s);
             _save_samples(c, s, out, Path(cfg.results_dir) / "samples", epoch)
         print(f"epoch={epoch} train={train['total_loss']:.5f} val={val['total_loss']:.5f}")
 
 
 if __name__ == "__main__": main()
+
