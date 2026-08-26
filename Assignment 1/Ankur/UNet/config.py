@@ -6,7 +6,7 @@ from pathlib import Path
 class Config:
     DATASET_DIR: str = str(
         Path(
-            __file__).parent.parent.parent.parent / "dataset" / "DIV2K_train_LR_bicubic_X2" / "DIV2K_train_LR_bicubic/X2")
+            __file__).parent.parent.parent.parent / "dataset" / "DIV2K" / "DIV2K_train_LR_bicubic_X2" / "DIV2K_train_LR_bicubic/X2")
     IMAGE_SIZE: int = 128
     BLOCK_SIZE: int = 8
     BATCH_SIZE: int = 4

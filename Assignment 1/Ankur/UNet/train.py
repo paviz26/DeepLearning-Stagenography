@@ -6,7 +6,7 @@ from torch.utils.data import DataLoader
 
 from config import CFG, config_dict
 from dataset import DIV2KPairDataset, split_paths
-from commons.models import DCTUNetSteganography
+from UNet.models import DCTUNetSteganography
 from commons.attacks import AttackPipeline
 from commons.losses.losses import steganography_loss
 from commons.metrics.metrics import batch_metrics

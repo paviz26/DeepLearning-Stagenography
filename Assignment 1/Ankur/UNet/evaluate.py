@@ -1,9 +1,8 @@
 import argparse
-from pathlib import Path
 import torch
 from config import CFG
 from dataset import DIV2KPairDataset, split_paths
-from commons.models import DCTUNetSteganography
+from UNet.models import DCTUNetSteganography
 from commons.attacks import AttackPipeline
 from train import make_loader, preload_dataset_to_vram, run_epoch
 from commons.utils.checkpoint import load_checkpoint

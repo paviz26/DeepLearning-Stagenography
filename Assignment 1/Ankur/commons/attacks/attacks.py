@@ -44,7 +44,7 @@ def jpeg_like_attack(x, quality_range=(35, 85)):
     """Differentiable JPEG-like coefficient quantization using a straight-through estimator.
 
     This is intentionally a training-friendly approximation, not a byte-identical
-    JPEG codec. Exact JPEG evaluation can be added later without changing the model.
+    JPEG codec. Exact JPEG evaluation can be added later without changing the temp_notes.
     """
     quality = random.randint(*quality_range)
     step = max(1.0, (101 - quality) / 10.0)

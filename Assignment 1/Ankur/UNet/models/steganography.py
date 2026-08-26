@@ -5,7 +5,7 @@ from .embedding import DCTEmbeddingNetwork
 from .unet import UNet
 
 class DCTUNetSteganography(nn.Module):
-    """End-to-end differentiable DCT embedding + U-Net recovery model."""
+    """End-to-end differentiable DCT embedding + U-Net recovery temp_notes."""
     def __init__(self, coefficients, base_channels=32, alpha=0.1):
         super().__init__()
         self.alpha = alpha
