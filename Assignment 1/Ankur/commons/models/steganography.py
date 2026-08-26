@@ -1,6 +1,5 @@
-import torch
 import torch.nn as nn
-from dct import DCT8x8
+from commons.dct import DCT8x8
 from .secret_encoder import SecretEncoder
 from .embedding import DCTEmbeddingNetwork
 from .unet import UNet

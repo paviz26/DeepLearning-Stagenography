@@ -3,7 +3,7 @@
 import random
 import torch
 import torch.nn.functional as F
-from dct import block_dct, block_idct
+from commons.dct import block_dct, block_idct
 
 
 def gaussian_noise(x, sigma_range=(0.005, 0.03)):

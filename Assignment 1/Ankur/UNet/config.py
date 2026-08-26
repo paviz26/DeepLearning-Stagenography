@@ -5,7 +5,8 @@ from pathlib import Path
 @dataclass
 class Config:
     DATASET_DIR: str = str(
-        Path(__file__).parent.parent.parent / "dataset" / "DIV2K_train_LR_bicubic_X2" / "DIV2K_train_LR_bicubic/X2")
+        Path(
+            __file__).parent.parent.parent.parent / "dataset" / "DIV2K_train_LR_bicubic_X2" / "DIV2K_train_LR_bicubic/X2")
     IMAGE_SIZE: int = 128
     BLOCK_SIZE: int = 8
     BATCH_SIZE: int = 4
@@ -28,11 +29,11 @@ class Config:
     SAVE_SAMPLE_EVERY: int = 5
     NUM_VAL_SAMPLES: int = 8
     BEST_METRIC: str = "secret_psnr"
-    CHECKPOINT_DIR: str = "results/checkpoints"
-    RESULTS_DIR: str = "results"
-    PLOTS_DIR: str = "results/plots"
-    SAMPLES_DIR: str = "results/samples"
-    METRICS_CSV: str = "results/metrics.csv"
+    CHECKPOINT_DIR: str = str(Path(__file__).parent / "results" / "checkpoints")
+    RESULTS_DIR: str = str(Path(__file__).parent / "results")
+    PLOTS_DIR: str = str(Path(__file__).parent / "results" / "plots")
+    SAMPLES_DIR: str = str(Path(__file__).parent / "results" / "samples")
+    METRICS_CSV: str = str (Path(__file__).parent / "results"/"metrics.csv")
     RESUME: str = ""
     # Compilation is opt-in because it has substantial startup overhead on CPU
     # and is not available in every PyTorch installation.
@@ -49,3 +50,11 @@ CFG = Config()
 
 def config_dict():
     return asdict(CFG)
+
+if __name__ == "__main__":
+    CFG = Config()
+    print(CFG.CHECKPOINT_DIR)
+    print(CFG.DATASET_DIR)
+    print(CFG.PLOTS_DIR)
+    print(CFG.RESULTS_DIR)
+    print(CFG.SAMPLES_DIR)
