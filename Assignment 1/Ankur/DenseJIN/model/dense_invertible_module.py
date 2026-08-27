@@ -11,6 +11,7 @@ class DenseInvertibleModule(nn.Module):
     I_n^{-1} is followed by the serial I_(n-1)^{-1}, ..., I_1^{-1}; NIUM is
     intentionally absent.
     """
+
     def __init__(self, channels, blocks=8, growth=32, layers=4, clamp=1.0):
         super().__init__()
         if blocks < 2: raise ValueError("DenseJIN DIM requires at least two invertible blocks.")

@@ -11,6 +11,7 @@ from commons.metrics.metrics import batch_metrics
 from commons.utils.checkpoint import save_checkpoint
 from commons.utils.seed import set_seed
 from commons.utils.visualization import save_comparison
+
 try:
     from .config import DenseJINConfig
     from .model import DenseJIN
@@ -19,7 +20,6 @@ except ImportError:
     from config import DenseJINConfig
     from model import DenseJIN
     from losses import DenseJINLoss
-
 
 PYTORCH_CUDA_ALLOC_CONF = True
 
@@ -33,7 +33,8 @@ def _metrics(cover, secret, output):
     return {f"cover_stego_{k}": v for k, v in c.items()} | {f"secret_recovered_{k}": v for k, v in s.items()}
 
 
-def _epoch(model, loader, loss_fn, device, optimizer=None, scaler=None, use_amp=False, amp_dtype=torch.float16, limit=None):
+def _epoch(model, loader, loss_fn, device, optimizer=None, scaler=None, use_amp=False, amp_dtype=torch.float16,
+           limit=None):
     train = optimizer is not None
     model.train(train)
     totals, count = {}, 0
@@ -106,7 +107,6 @@ def _save_samples(cover, secret, out, directory, epoch):
     save_comparison(list(values.values()), root / "comparison.png", [x.replace("_", " ").title() for x in values])
 
 
-
 def main():
     parser = argparse.ArgumentParser();
     parser.add_argument("--dataset-dir");
@@ -117,7 +117,8 @@ def main():
     parser.add_argument("--num-workers", type=int)
     parser.add_argument("--overfit", action="store_true")
     parser.add_argument("--no-amp", action="store_true", help="Disable AMP (fp16)")
-    parser.add_argument("--amp-dtype", type=str, choices=["float16", "bfloat16"], default=None, help="Precision for AMP")
+    parser.add_argument("--amp-dtype", type=str, choices=["float16", "bfloat16"], default=None,
+                        help="Precision for AMP")
     args = parser.parse_args()
     cfg = DenseJINConfig()
     for key, value in {"dataset_dir": args.dataset_dir, "epochs": args.epochs, "image_size": args.image_size,
@@ -142,7 +143,7 @@ def main():
                           shuffle=is_train, num_workers=cfg.num_workers, pin_memory=pin_memory) for p, is_train in
                ((train_p, True), (val_p, False))]
     model = DenseJIN(cfg.image_channels, cfg.num_blocks, cfg.dense_growth, cfg.dense_layers, cfg.nium_base_channels,
-                     cfg.clamp).to(device);
+                     cfg.clamp).to(device)
     loss_fn = DenseJINLoss(cfg.lambda_emb, cfg.lambda_ext, cfg.lambda_freq, cfg.distance).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     sched = torch.optim.lr_scheduler.StepLR(opt, cfg.lr_halve_every, gamma=.5)
@@ -155,16 +156,15 @@ def main():
         _write(history, Path(cfg.results_dir) / "metrics" / "history.csv")
         _plot(history, Path(cfg.results_dir) / "plots")
         save_checkpoint(Path(cfg.results_dir) / "checkpoints" / "last_model.pth", model, opt, epoch, history,
-                        cfg.asdict());
+                        cfg.asdict())
         sched.step()
         with torch.no_grad():
-            c, s = next(iter(loaders[1]));
+            c, s = next(iter(loaders[1]))
             c, s = c.to(device), s.to(device)
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                out = model(c, s);
+                out = model(c, s)
             _save_samples(c, s, out, Path(cfg.results_dir) / "samples", epoch)
         print(f"epoch={epoch} train={train['total_loss']:.5f} val={val['total_loss']:.5f}")
 
 
 if __name__ == "__main__": main()
-

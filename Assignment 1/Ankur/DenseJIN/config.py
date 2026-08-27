@@ -5,14 +5,14 @@ from pathlib import Path
 @dataclass
 class DenseJINConfig:
     """Defaults reported for DenseJIN; all paper-unspecified widths are explicit."""
-    dataset_dir: str = str(Path(__file__).parents[3] / "dataset" / "DIV2K" / "DIV2K_train_LR_bicubic_X2" / "DIV2K_train_LR_bicubic" / "X2")
+    dataset_dir: str = str(Path(__file__).parents[3] / "dataset" / "DIV2K" / "DIV2K_train_HR")
     results_dir: str = str(Path(__file__).parent / "results")
     image_size: int = 128
     patch_size: int = 128
     batch_size: int = 8
     num_workers: int = 4
     iterations: int = 500_000
-    epochs: int = 1  # optional epoch cap for small/debug runs
+    epochs: int = 100
     num_blocks: int = 8
     image_channels: int = 3
     dense_growth: int = 32

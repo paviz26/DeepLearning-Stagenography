@@ -9,6 +9,7 @@ class AffineCouplingBlock(nn.Module):
     δ, φ, ρ, θ are independent DenseBlocks. Sigmoid-bounded log-scales avoid
     exponential overflow while retaining an analytic inverse.
     """
+
     def __init__(self, channels: int, growth: int = 32, layers: int = 4, clamp: float = 1.0):
         super().__init__()
         self.clamp = clamp

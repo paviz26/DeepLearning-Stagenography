@@ -12,16 +12,18 @@ def _validate(x: torch.Tensor) -> None:
 
 class HaarDWT(nn.Module):
     """Returns concatenated LL, LH, HL, HH subbands: [B,4C,H/2,W/2]."""
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         _validate(x)
         a, b = x[:, :, 0::2, 0::2], x[:, :, 0::2, 1::2]
         c, d = x[:, :, 1::2, 0::2], x[:, :, 1::2, 1::2]
         # Orthonormal 2-D Haar basis (factor 1/2).
-        return torch.cat(((a+b+c+d)/2, (a-b+c-d)/2, (a+b-c-d)/2, (a-b-c+d)/2), dim=1)
+        return torch.cat(((a + b + c + d) / 2, (a - b + c - d) / 2, (a + b - c - d) / 2, (a - b - c + d) / 2), dim=1)
 
 
 class HaarIDWT(nn.Module):
     """Exact inverse of :class:`HaarDWT` for concatenated subbands."""
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if x.ndim != 4 or x.shape[1] % 4:
             raise ValueError(f"Expected [B,4C,H,W], got {tuple(x.shape)}")
