@@ -9,8 +9,11 @@ def save_comparison(images, path, labels):
     tensors = [x[:1].detach().cpu() for x in images]
     grid = make_grid(torch.cat(tensors, dim=0), nrow=len(tensors), padding=4)
     save_image(grid, path)
-    fig, ax = plt.subplots(figsize=(3 * len(labels), 3))
+    fig, axes = plt.subplots(1, len(labels), figsize=(3 * len(labels), 3))
+    if len(labels) == 1:
+        axes = [axes]
     for i, (img, label) in enumerate(zip(tensors, labels)):
+        ax = axes[i]
         ax.imshow(img[0].permute(1, 2, 0).clamp(0, 1))
         ax.set_title(label)
         ax.axis("off")

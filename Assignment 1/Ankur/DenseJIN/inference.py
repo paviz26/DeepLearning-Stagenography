@@ -16,7 +16,7 @@ def main():
     a = p.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    ck = torch.load(a.checkpoint, map_location=device)
+    ck = torch.load(a.checkpoint, map_location=device, weights_only=False)
     c = ck["config"]
     model = DenseJIN(c.get("image_channels", 3), c.get("num_blocks", 8), c.get("dense_growth", 32),
                      c.get("dense_layers", 4), c.get("nium_base_channels", 32), c.get("clamp", 1.0)).to(device)
