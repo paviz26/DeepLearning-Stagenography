@@ -30,8 +30,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
-from DenseJIN2.config import Config
-from config import get_config
+from config import Config, get_config
 from dataset import build_image_pool, split_pool, DenseJINDataset
 from model import DenseJIN
 from losses import DenseJINLoss
@@ -63,6 +62,7 @@ def build_dataloaders(cfg: Config):
           f"test images: {len(test_images)}")
 
     train_ds = DenseJINDataset(train_images, cfg.patch_size, train=True)
+    train_eval_ds = DenseJINDataset(train_images, cfg.patch_size, train=False)
     test_ds = DenseJINDataset(test_images, cfg.patch_size, train=False)
 
     # batch_size*2 images are drawn each step: first half -> cover,
@@ -73,13 +73,18 @@ def build_dataloaders(cfg: Config):
                               shuffle=True, drop_last=True,
                               num_workers=cfg.num_workers,
                               pin_memory=cfg.pin_memory)
+    # train_eval_loader uses center crops to evaluate train-set quality metrics
+    train_eval_loader = DataLoader(train_eval_ds, batch_size=cfg.batch_size * 2,
+                                   shuffle=False, drop_last=False,
+                                   num_workers=max(0, cfg.num_workers // 2),
+                                   pin_memory=cfg.pin_memory)
     # drop_last=False for the (usually much smaller) test set so tiny
     # test pools still yield at least one evaluation batch.
     test_loader = DataLoader(test_ds, batch_size=cfg.batch_size * 2,
                              shuffle=True, drop_last=False,
                              num_workers=max(0, cfg.num_workers // 2),
                              pin_memory=cfg.pin_memory)
-    return train_loader, test_loader
+    return train_loader, train_eval_loader, test_loader
 
 
 def split_cover_secret(batch: torch.Tensor):
@@ -92,12 +97,15 @@ def split_cover_secret(batch: torch.Tensor):
 
 
 @torch.no_grad()
-def evaluate(model, loader, device, amp_dtype, use_amp, num_batches=None):
+def evaluate(model, loader, device, amp_dtype, use_amp, criterion=None, num_batches=None):
     model.eval()
     agg = {"cover_stego_psnr": 0.0, "cover_stego_ssim": 0.0,
            "cover_stego_mae": 0.0, "cover_stego_rmse": 0.0,
            "secret_recovery_psnr": 0.0, "secret_recovery_ssim": 0.0,
            "secret_recovery_mae": 0.0, "secret_recovery_rmse": 0.0}
+    if criterion is not None:
+        agg.update({"loss_total": 0.0, "loss_emb": 0.0,
+                    "loss_ext": 0.0, "loss_freq": 0.0})
     n = 0
     last_batch = None
 
@@ -113,6 +121,10 @@ def evaluate(model, loader, device, amp_dtype, use_amp, num_batches=None):
                             dtype=amp_dtype, enabled=use_amp):
             stego, _ = model.embed(cover, secret)
             _, secret_rec = model.extract(stego)
+            if criterion is not None:
+                _, l_dict = criterion(cover, stego, secret, secret_rec)
+                for lk in ("loss_total", "loss_emb", "loss_ext", "loss_freq"):
+                    agg[lk] += l_dict[lk]
 
         stego_f, secret_rec_f = stego.float(), secret_rec.float()
 
@@ -172,7 +184,7 @@ def main():
     # ------------------------------------------------------------------
     # Data (fully loaded into RAM)
     # ------------------------------------------------------------------
-    train_loader, test_loader = build_dataloaders(cfg)
+    train_loader, train_eval_loader, test_loader = build_dataloaders(cfg)
 
     # ------------------------------------------------------------------
     # Model / optimizer / scheduler / scaler
@@ -267,18 +279,26 @@ def main():
             running[k] /= max(1, n_steps)
 
         # --------------------------------------------------------------
-        # Evaluation on held-out test set
+        # Evaluation on train and held-out validation / test sets
         # --------------------------------------------------------------
-        eval_metrics, sample_batch = evaluate(model, test_loader, device,
-                                              amp_dtype, use_amp,
-                                              num_batches=20)
+        train_eval_metrics, _ = evaluate(model, train_eval_loader, device,
+                                         amp_dtype, use_amp,
+                                         criterion=criterion,
+                                         num_batches=20)
+
+        val_metrics, sample_batch = evaluate(model, test_loader, device,
+                                             amp_dtype, use_amp,
+                                             criterion=criterion,
+                                             num_batches=20)
         cover_s, secret_s, stego_s, secret_rec_s = sample_batch
 
         epoch_time = time.time() - t0
         print(f"[epoch {epoch}] time={epoch_time:.1f}s "
               f"train_loss={running['loss_total']:.4f} "
-              f"cov/ste PSNR={eval_metrics['cover_stego_psnr']:.3f} "
-              f"sec/rec PSNR={eval_metrics['secret_recovery_psnr']:.3f}")
+              f"val_loss={val_metrics['loss_total']:.4f} "
+              f"train cov/ste PSNR={train_eval_metrics['cover_stego_psnr']:.2f} "
+              f"val cov/ste PSNR={val_metrics['cover_stego_psnr']:.2f} "
+              f"val sec/rec PSNR={val_metrics['secret_recovery_psnr']:.2f}")
 
         # --------------------------------------------------------------
         # Save samples / metrics / plots / checkpoint (requirement 3)
@@ -289,8 +309,21 @@ def main():
 
         row = {"epoch": epoch, "global_iter": global_iter,
                "epoch_time_sec": round(epoch_time, 2)}
+        # Training losses
         row.update(running)
-        row.update(eval_metrics)
+        # Training quality metrics
+        for mk, mv in train_eval_metrics.items():
+            if not mk.startswith("loss_"):
+                row[f"train_{mk}"] = mv
+        # Validation losses
+        for lk in ("loss_total", "loss_emb", "loss_ext", "loss_freq"):
+            if lk in val_metrics:
+                row[f"val_{lk}"] = val_metrics[lk]
+        # Validation quality metrics (keeping standard keys for backwards compatibility)
+        for mk, mv in val_metrics.items():
+            if not mk.startswith("loss_"):
+                row[mk] = mv
+
         utils.append_metrics_csv(cfg.metrics_dir, row)
         utils.update_plots(cfg.metrics_dir, cfg.plots_dir)
 
