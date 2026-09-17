@@ -66,7 +66,7 @@ class Config:
     # Optimisation (Section IV-A-2, Implementation Details)
     # ------------------------------------------------------------------
     batch_size: int = 8                 # paper mini-batch size
-    epochs: int = 300                   # user-facing outer loop; training
+    epochs: int = 400                   # user-facing outer loop; training
                                          # additionally stops at
                                          # `total_iterations` if reached first
     total_iterations: int = 500_000     # paper: 500K iterations
@@ -97,6 +97,7 @@ class Config:
     # ------------------------------------------------------------------
     resume: bool = True                 # auto-resume from last checkpoint
     checkpoint_every_epoch: int = 1
+    early_stopping_patience: int = 5
 
     # ------------------------------------------------------------------
     # Misc

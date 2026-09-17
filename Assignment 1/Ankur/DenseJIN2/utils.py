@@ -29,7 +29,7 @@ CKPT_PATTERN = re.compile(r"epoch_(\d+)\.pth$")
 
 
 def save_checkpoint(checkpoints_dir, epoch, global_iter, model, optimizer,
-                     scheduler, scaler, config):
+                     scheduler, scaler, config, early_stopping_state=None):
     """Config is stored as a plain dict (not the dataclass instance) so
     the checkpoint can be loaded with torch.load(..., weights_only=True)
     (the default since PyTorch 2.6) without needing to allow-list any
@@ -44,6 +44,7 @@ def save_checkpoint(checkpoints_dir, epoch, global_iter, model, optimizer,
         "optimizer_state_dict": optimizer.state_dict(),
         "scheduler_state_dict": scheduler.state_dict() if scheduler else None,
         "scaler_state_dict": scaler.state_dict() if scaler else None,
+        "early_stopping_state": early_stopping_state,
         "config": config_dict,
     }, path)
     return path
@@ -64,7 +65,7 @@ def find_latest_checkpoint(checkpoints_dir):
 
 
 def load_checkpoint(path, model, optimizer=None, scheduler=None, scaler=None,
-                     map_location="cpu"):
+                     map_location="cpu", return_early_stopping_state=False):
     ckpt = torch.load(path, map_location=map_location, weights_only=True)
     model.load_state_dict(ckpt["model_state_dict"])
     if optimizer is not None and ckpt.get("optimizer_state_dict") is not None:
@@ -73,7 +74,10 @@ def load_checkpoint(path, model, optimizer=None, scheduler=None, scaler=None,
         scheduler.load_state_dict(ckpt["scheduler_state_dict"])
     if scaler is not None and ckpt.get("scaler_state_dict") is not None:
         scaler.load_state_dict(ckpt["scaler_state_dict"])
-    return ckpt.get("epoch", 0), ckpt.get("global_iter", 0)
+    result = (ckpt.get("epoch", 0), ckpt.get("global_iter", 0))
+    if return_early_stopping_state:
+        return result + (ckpt.get("early_stopping_state"),)
+    return result
 
 
 # ----------------------------------------------------------------------

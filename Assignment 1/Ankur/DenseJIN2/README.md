@@ -43,7 +43,9 @@ overridden on the command line (`--epochs`, `--batch_size`,
 `--patch_size`, `--lr`, `--device`, `--max_side`, `--no_amp`). Training
 automatically **resumes from the latest checkpoint** in
 `results/checkpoints/` if one exists (requirement #7) — just re-run the
-same command.
+same command. Training stops early after
+`config.early_stopping_patience` epochs without an improvement in the
+monitored train or validation PSNR (default: 5).
 
 Outputs (requirement #3), written under `config.results_dir` (default
 `./results`):

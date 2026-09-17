@@ -96,6 +96,12 @@ def split_cover_secret(batch: torch.Tensor):
     return batch[:b], batch[b:2 * b]
 
 
+def monitored_psnr(metrics):
+    """Return the mean of cover/stego and secret/recovery PSNR."""
+    return (metrics["cover_stego_psnr"] +
+            metrics["secret_recovery_psnr"]) / 2.0
+
+
 @torch.no_grad()
 def evaluate(model, loader, device, amp_dtype, use_amp, criterion=None, num_batches=None):
     model.eval()
@@ -211,13 +217,20 @@ def main():
     # Resume
     # ------------------------------------------------------------------
     start_epoch, global_iter = 0, 0
+    early_stopping_state = {
+        "best_train_psnr": float("-inf"),
+        "best_val_psnr": float("-inf"),
+        "epochs_without_improvement": 0,
+    }
     if cfg.resume:
         ckpt_path = utils.find_latest_checkpoint(cfg.checkpoints_dir)
         if ckpt_path is not None:
             print(f"[resume] loading {ckpt_path}")
-            epoch_loaded, global_iter = utils.load_checkpoint(
+            epoch_loaded, global_iter, saved_early_stopping_state = utils.load_checkpoint(
                 ckpt_path, model, optimizer, scheduler, scaler,
-                map_location=device)
+                map_location=device, return_early_stopping_state=True)
+            if saved_early_stopping_state is not None:
+                early_stopping_state.update(saved_early_stopping_state)
             start_epoch = epoch_loaded + 1
             print(f"[resume] resuming from epoch {start_epoch}, "
                   f"global_iter {global_iter}")
@@ -291,6 +304,8 @@ def main():
                                              criterion=criterion,
                                              num_batches=20)
         cover_s, secret_s, stego_s, secret_rec_s = sample_batch
+        train_psnr = monitored_psnr(train_eval_metrics)
+        val_psnr = monitored_psnr(val_metrics)
 
         epoch_time = time.time() - t0
         print(f"[epoch {epoch}] time={epoch_time:.1f}s "
@@ -308,7 +323,9 @@ def main():
                                n_samples=cfg.num_sample_images)
 
         row = {"epoch": epoch, "global_iter": global_iter,
-               "epoch_time_sec": round(epoch_time, 2)}
+               "epoch_time_sec": round(epoch_time, 2),
+               "train_psnr": train_psnr,
+               "val_psnr": val_psnr}
         # Training losses
         row.update(running)
         # Training quality metrics
@@ -327,11 +344,32 @@ def main():
         utils.append_metrics_csv(cfg.metrics_dir, row)
         utils.update_plots(cfg.metrics_dir, cfg.plots_dir)
 
+        improved = (
+            train_psnr > early_stopping_state["best_train_psnr"] or
+            val_psnr > early_stopping_state["best_val_psnr"]
+        )
+        if improved:
+            early_stopping_state["best_train_psnr"] = max(
+                early_stopping_state["best_train_psnr"], train_psnr)
+            early_stopping_state["best_val_psnr"] = max(
+                early_stopping_state["best_val_psnr"], val_psnr)
+            early_stopping_state["epochs_without_improvement"] = 0
+        else:
+            early_stopping_state["epochs_without_improvement"] += 1
+
         if (epoch + 1) % cfg.checkpoint_every_epoch == 0:
             path = utils.save_checkpoint(cfg.checkpoints_dir, epoch,
                                          global_iter, model, optimizer,
-                                         scheduler, scaler, cfg)
+                                         scheduler, scaler, cfg,
+                                         early_stopping_state)
             print(f"[checkpoint] saved {path}")
+
+        if early_stopping_state["epochs_without_improvement"] >= cfg.early_stopping_patience:
+            print(
+                f"[early stopping] no train or validation PSNR improvement "
+                f"for {cfg.early_stopping_patience} epochs."
+            )
+            break
 
     print("[train] finished.")
 

@@ -1,0 +1,55 @@
+================================================================================
+                DENSEJIN MODEL PROFILING REPORT
+================================================================================
+Model Checkpoint : results/checkpoints/epoch_00321.pth
+Epoch            : 321
+Global Iteration : 27,370
+Input Shape      : Batch Size=1, Channels=3, Resolution=128x128
+Target Device    : CUDA
+--------------------------------------------------------------------------------
+
+[1] NUMBER OF PARAMETERS LEARNED
+--------------------------------------------------------------------------------
+Total Parameters          : 33,750,128 (33.7501 Million)
+Trainable/Learned Params  : 33,750,128 (33.7501 Million)
+Non-Trainable Parameters  : 0
+Model Memory (FP32)       : 128.75 MB
+Model Memory (FP16)       : 64.37 MB
+
+Hierarchical Parameter Breakdown:
+Component                                     | Trainable Params   | % of Total
+------------------------------------------------------------------------------
+NIUM (Noninvertible U-Net)                    |         31,045,336 |     91.99%
+DIM (Dense Invertible Module - Total)         |          2,704,792 |      8.01%
+  └─ Invertible Blocks (8 Blocks)             |          2,700,160 |      8.00%
+      └─ Block 1                              |            337,520 |      1.00%
+      └─ Block 2                              |            337,520 |      1.00%
+      └─ Block 3                              |            337,520 |      1.00%
+      └─ Block 4                              |            337,520 |      1.00%
+      └─ Block 5                              |            337,520 |      1.00%
+      └─ Block 6                              |            337,520 |      1.00%
+      └─ Block 7                              |            337,520 |      1.00%
+      └─ Block 8                              |            337,520 |      1.00%
+  └─ CSM (Channel Squeeze Module)             |              4,632 |      0.01%
+Haar DWT & IDWT (Wavelet)                     |                  0 |      0.00%
+------------------------------------------------------------------------------
+
+[2] NUMBER OF GFLOPS REQUIRED FOR FORWARD PASS
+--------------------------------------------------------------------------------
+• Full Round-Trip Forward Pass (Embed + Extract) : 50.3358 GFLOPs  (25.1679 GMACs)
+  └─ Embedding Phase (embed)                   : 28.2528 GFLOPs  (14.1264 GMACs)
+  └─ Extraction Phase (extract)                 : 22.0830 GFLOPs  (11.0415 GMACs)
+
+Submodule Forward Pass Breakdown:
+  └─ NIUM (Noninvertible U-Net Module)          : 6.1321 GFLOPs  (12.18% of Round-Trip)
+  └─ DIM (Dense Invertible Module)              : 22.1208 GFLOPs  (43.95% of Round-Trip)
+
+[3] NUMBER OF GFLOPS REQUIRED FOR BACKWARD PASS
+--------------------------------------------------------------------------------
+• Training Loss Backward Pass (dL/dWeight)     : 94.9811 GFLOPs  (47.4905 GMACs)
+  └─ Backward / Forward Ratio                  : 1.89x
+• Autograd Full Backward Pass (dL/dW + dL/dX)  : 95.1509 GFLOPs  (47.5755 GMACs)
+  └─ Backward / Forward Ratio                  : 1.89x
+
+Total Training Pass (Forward + Loss Backward)   : 145.3169 GFLOPs
+================================================================================
