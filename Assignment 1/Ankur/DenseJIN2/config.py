@@ -23,7 +23,7 @@ class Config:
     # `data_root` must contain the two folders below, exactly as they are
     # distributed by the DIV2K organizers.
     # data_root: str = "E:\\Ankur\\Github\\DeepLearning-Stagenography\\dataset\\DIV2K"
-    data_root: str = "/run/media/ankur-de/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K"
+    data_root: str = "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K"
     train_dir_name: str = "DIV2K_train_HR"
     valid_dir_name: str = "DIV2K_valid_HR"
 

@@ -4,7 +4,7 @@ dataset.py
 Loads every image from DIV2K_train_HR and DIV2K_valid_HR into RAM
 (as uint8 numpy arrays, i.e. still JPEG/PNG-decoded but NOT resized to
 float, which keeps memory usage as low as reasonably possible), pools
-them together, and carves out `test_split_ratio` (default 20%) as the
+them together, and carves out `test_split_ratio` as the
 held-out test set. The remaining 80% is the training set.
 
 Random 128x128 patches are cropped on the fly for training; a
