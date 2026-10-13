@@ -1,0 +1,173 @@
+project:
+  name: "Processing-Efficient Robust Image Steganography"
+  seed: 42
+
+device:
+  type: "auto"
+
+data:
+  dataset_name: "DIV2K"
+  root: "data"
+
+  train_source: "../dataset/DIV2K/DIV2K_train_HR"
+  validation_source: "../dataset/DIV2K/DIV2K_valid_HR"
+
+  image_size: 128
+
+  split:
+    seed: 42
+    train_count: 700
+    test_count: 100
+
+  augmentation:
+    enabled: true
+    target_multiplier: 2
+
+    horizontal_flip: true
+    vertical_flip: true
+    rotation: true
+
+  loader:
+    batch_size: 8
+    num_workers: 0
+    shuffle_train: true
+
+secret:
+  root: "data/secret"
+  train_source: "../dataset/DIV2K/DIV2K_train_HR"
+  validation_source: "../dataset/DIV2K/DIV2K_valid_HR"
+  test_source: "../dataset/DIV2K/DIV2K_valid_HR"
+    
+model:
+  image_channels: 3
+  base_channels: 64
+
+  csp:
+    enabled: true
+    num_blocks: 3
+
+  mamba:
+    enabled: true
+    d_model: 256
+    d_state: 16
+    d_conv: 4
+    expand: 2
+    spatial_reduction: 4
+
+  inn:
+    enabled: true
+    num_coupling_blocks: 4
+
+  denoising:
+    enabled: true
+    channels: 64
+
+  wavelet:
+    enabled: true
+    wavelet: "haar"
+
+  discriminator:
+    enabled: true
+
+training:
+  epochs: 50
+  early_stopping:
+    enabled: true
+    patience: 10
+    min_delta: 0.0001
+  resume: true
+
+  optimizer:
+    name: "AdamW"
+    learning_rate: 0.0001
+    weight_decay: 0.00001
+
+  scheduler:
+    name: "CosineAnnealing"
+    min_lr: 0.000001
+
+  mixed_precision: true
+
+  gradient_clip:
+    enabled: true
+    max_norm: 1.0
+
+loss:
+  lambda_cover: 1.0
+  lambda_secret: 1.0
+  lambda_robust: 1.0
+  lambda_perceptual: 0.1
+  lambda_adversarial: 0.01
+
+attacks:
+  enabled: true
+
+  jpeg:
+    enabled: true
+    probability: 0.20
+    quality_min: 50
+    quality_max: 90
+
+  gaussian_noise:
+    enabled: true
+    probability: 0.15
+    sigma_min: 0.001
+    sigma_max: 0.05
+
+  poisson_noise:
+    enabled: true
+    probability: 0.10
+
+  resize:
+    enabled: true
+    probability: 0.15
+    scale_min: 0.5
+    scale_max: 0.9
+
+  blur:
+    enabled: true
+    probability: 0.10
+    kernel_sizes:
+      - 3
+      - 5
+
+  combined:
+    enabled: true
+    probability: 0.10
+
+  clean:
+    probability: 0.20
+
+evaluation:
+  bpp: true
+
+  visual_quality:
+    psnr: true
+    ssim: true
+    lpips: true
+
+  secret_recovery:
+    psnr: true
+    rmse: true
+    mae: true
+    ncc: true
+
+  robustness:
+    enabled: true
+
+  efficiency:
+    parameters: true
+    flops: true
+    model_size: true
+    training_time: true
+    epoch_time: true
+    inference_time: true
+    convergence: true
+
+output:
+  checkpoint_dir: "checkpoints"
+  results_dir: "results"
+  metrics_dir: "results/metrics"
+  plots_dir: "results/plots"
+  images_dir: "results/images"
+  save_best_only: true

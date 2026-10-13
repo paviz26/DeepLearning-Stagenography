@@ -1,0 +1,61 @@
+project:
+  name: "CNN Image Steganography"
+  seed: 42
+
+device:
+  type: "auto"
+
+data:
+  root: "data_cnn"
+  splits:
+    train: "DIV2K_train_HR"
+    validation: "DIV2K_valid_HR"
+    test: "DIV2K_test_HR_created"
+  augmented_prefixes:
+    - "aug"
+  secret_pool_offset: 1
+  image_size: 128
+  loader:
+    batch_size: 8
+    num_workers: 0
+    shuffle_train: true
+
+model:
+  base_channels: 64
+  inn:
+    num_coupling_blocks: 4
+
+training:
+  epochs: 50
+  resume: true
+  checkpoint_every_batches: 10
+  early_stopping:
+    enabled: true
+    patience: 5
+    min_delta: 0.0001
+  optimizer:
+    name: "AdamW"
+    learning_rate: 0.0001
+    weight_decay: 0.00001
+  gradient_clip:
+    enabled: true
+    max_norm: 1.0
+
+loss:
+  lambda_cover: 1.0
+  lambda_secret: 1.0
+  lambda_robust: 1.0
+
+attacks:
+  jpeg: false
+  gaussian_noise: true
+  blur: true
+  resize: true
+
+smoke_test:
+  batches: 3
+
+output:
+  checkpoint_dir: "results_cnn/checkpoints"
+  metrics_dir: "results_cnn/metrics"
+  plots_dir: "results_cnn/plots"
