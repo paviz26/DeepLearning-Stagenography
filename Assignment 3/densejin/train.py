@@ -10,10 +10,8 @@ Usage
     python train.py --resume             # explicit resume (also automatic
                                           # by default, see config.resume)
 
-Expected directory layout (config.data_root):
-    data_root/
-        DIV2K_train_HR/*.png
-        DIV2K_valid_HR/*.png
+The configured train_dir_name, valid_dir_name, and test_dir_name are loaded
+independently. Each may be an absolute path or a path relative to data_root.
 
 Everything produced by a run is written to config.results_dir:
     results/
@@ -31,7 +29,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 
 from config import get_config
-from dataset import build_image_pool, split_pool, DenseJINDataset
+from dataset import load_images_from_folder, DenseJINDataset
 from model import DenseJIN
 from losses import DenseJINLoss
 from metrics import compute_all_metrics
@@ -60,31 +58,35 @@ def parse_args(cfg):
 
 
 def build_dataloaders(cfg):
-    images = build_image_pool(cfg.data_root, cfg.train_dir_name,
-                               cfg.valid_dir_name, max_side=cfg.max_side)
-    train_images, test_images = split_pool(images, cfg.test_split_ratio,
-                                            cfg.split_seed)
+    """Load the three configured splits independently; never split train data."""
+    train_images = load_images_from_folder(
+        cfg.data_root, cfg.train_dir_name, max_side=cfg.max_side,
+        split_name="train")
+    val_images = load_images_from_folder(
+        cfg.data_root, cfg.valid_dir_name, max_side=cfg.max_side,
+        split_name="validation")
+    test_images = load_images_from_folder(
+        cfg.data_root, cfg.test_dir_name, max_side=cfg.max_side,
+        split_name="test")
+
     print(f"[data] train images: {len(train_images)}  "
-          f"test images: {len(test_images)}")
+          f"validation images: {len(val_images)}  test images: {len(test_images)}")
 
     train_ds = DenseJINDataset(train_images, cfg.patch_size, train=True)
+    val_ds = DenseJINDataset(val_images, cfg.patch_size, train=False)
     test_ds = DenseJINDataset(test_images, cfg.patch_size, train=False)
 
-    # batch_size*2 images are drawn each step: first half -> cover,
-    # second half -> secret (paper: "an equal distribution of randomly
-    # selected cover patches and secret patches, each comprising half of
-    # the samples").
-    train_loader = DataLoader(train_ds, batch_size=cfg.batch_size * 2,
-                               shuffle=True, drop_last=True,
-                               num_workers=cfg.num_workers,
-                               pin_memory=cfg.pin_memory)
-    # drop_last=False for the (usually much smaller) test set so tiny
-    # test pools still yield at least one evaluation batch.
-    test_loader = DataLoader(test_ds, batch_size=cfg.batch_size * 2,
-                              shuffle=True, drop_last=False,
-                              num_workers=max(0, cfg.num_workers // 2),
-                              pin_memory=cfg.pin_memory)
-    return train_loader, test_loader
+    common = dict(batch_size=cfg.batch_size * 2,
+                  num_workers=cfg.num_workers,
+                  pin_memory=cfg.pin_memory)
+    train_loader = DataLoader(train_ds, shuffle=True, drop_last=True, **common)
+    # Evaluation loaders are deterministic and retain their final partial batch.
+    eval_common = dict(batch_size=cfg.batch_size * 2,
+                       num_workers=max(0, cfg.num_workers // 2),
+                       pin_memory=cfg.pin_memory, shuffle=False, drop_last=False)
+    val_loader = DataLoader(val_ds, **eval_common)
+    test_loader = DataLoader(test_ds, **eval_common)
+    return train_loader, val_loader, test_loader
 
 
 def split_cover_secret(batch: torch.Tensor):
@@ -198,7 +200,7 @@ def main():
     # ------------------------------------------------------------------
     # Data (fully loaded into RAM)
     # ------------------------------------------------------------------
-    train_loader, test_loader = build_dataloaders(cfg)
+    train_loader, val_loader, test_loader = build_dataloaders(cfg)
 
     # ------------------------------------------------------------------
     # Model / optimizer / scheduler / scaler
@@ -335,9 +337,10 @@ def main():
             running[k] /= max(1, n_steps)
 
         # --------------------------------------------------------------
-        # Evaluation on held-out validation (test) set
+        # Validation is used during training; the test split stays untouched
+        # until the final evaluation after training completes.
         # --------------------------------------------------------------
-        eval_metrics, sample_batch = evaluate(model, test_loader, device,
+        eval_metrics, sample_batch = evaluate(model, val_loader, device,
                                                amp_dtype, use_amp, criterion,
                                                distortion=distortion,
                                                num_batches=20)
@@ -372,6 +375,23 @@ def main():
                                           scheduler, scaler, cfg)
             print(f"[checkpoint] saved {path}")
 
+    # --------------------------------------------------------------
+    # Final evaluation on the independent test split (once only)
+    # --------------------------------------------------------------
+    print("[test] evaluating final model on the independent test split...")
+    test_metrics, _ = evaluate(model, test_loader, device, amp_dtype, use_amp,
+                               criterion, distortion=distortion, num_batches=None)
+    for key, value in test_metrics.items():
+        print(f"[test] {key}={value:.6f}")
+
+    # Store test results separately so they do not contaminate epoch plots.
+    import csv
+    test_metrics_path = f"{cfg.metrics_dir}/test_metrics.csv"
+    with open(test_metrics_path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["split"] + list(test_metrics.keys()))
+        writer.writeheader()
+        writer.writerow({"split": "test", **test_metrics})
+    print(f"[test] metrics saved to {test_metrics_path}")
     print("[train] finished.")
 
 
