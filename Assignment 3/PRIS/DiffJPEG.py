@@ -36,7 +36,6 @@ class DiffJPEG(nn.Module):
         self.decompress.factor = factor
 
 
-
 class rgb_to_ycbcr_jpeg(nn.Module):
     """ Converts RGB image to YCbCr
     Input:
@@ -314,8 +313,6 @@ class decompress_jpeg(nn.Module):
         return image
 
 
-
-
 y_table = np.array([
     [16, 11, 10, 16, 24, 40, 51, 61],
     [12, 12, 14, 19, 26, 58, 60, 55],
@@ -364,26 +361,3 @@ def quality_to_factor(quality):
     else:
         quality = 200. - quality * 2
     return quality / 100.
-
-if __name__ == '__main__':
-    with torch.no_grad():
-        import cv2
-        import numpy as np
-
-        img = cv2.imread("JPEG-Pytorch-main/Lena.png")
-
-        inputs = np.transpose(img, (2, 0, 1))
-        inputs = inputs[np.newaxis, ...]
-
-        tensor = torch.FloatTensor(inputs).cuda()
-        jpeg = DiffJPEG(512, 512, differentiable=True).cuda()
-
-        quality = 80
-        jpeg.set_quality(quality)
-
-        outputs = jpeg(tensor)
-        outputs = outputs.detach().cpu().numpy()
-        outputs = np.transpose(outputs[0], (1, 2, 0))
-
-        cv2.imshow("QF:"+str(quality), outputs / 255.)
-        cv2.waitKey()

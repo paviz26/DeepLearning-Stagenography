@@ -27,7 +27,7 @@ class Config:
     test_dir_name: str = "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_test_HR_created"
     valid_dir_name: str = "//run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_valid_HR"
 
-    # Everything the training run produces is written under `results_dir`
+    # Everything the training run produces is written under `results`
     results_dir: str = "./results"
     plots_dir: str = field(init=False)
     samples_dir: str = field(init=False)
@@ -54,7 +54,7 @@ class Config:
     dense_growth_rate: int = 32         # Table II
     dense_num_layers: int = 5           # Table II (Conv1..Conv5)
     clamp: float = 1.0                  # affine-coupling clamp factor "alpha"
-    unet_base_channels: int = 64        # Fig. 4, first encoder stage width
+    architecture_version: int = 2
 
     # ------------------------------------------------------------------
     # Optimisation (Section IV-A-2, Implementation Details)
@@ -71,19 +71,22 @@ class Config:
     lambda_emb: float = 10.0            # paper weight for L_emb
     lambda_ext: float = 1.0             # paper weight for L_ext
     lambda_freq: float = 10.0           # paper weight for L_freq
+    lambda_latent: float = 0.1          # keeps the receiver's zero latent usable
     norm_type: str = "l2"               # paper: ell_1 or ell_2 norm, l2 default
 
     # ------------------------------------------------------------------
     # Robustness distortion pipeline (noise layer, see distortions.py)
-    # Inserted between the embedding network's stego output and the
-    # extraction network's input, during training only — the same
-    # placement used by HiDDeN / Paper 4 (MRIN)'s dynamic noise layer.
+    # Inserted between the stego output and extraction in training,
+    # validation, and inference.
     # ------------------------------------------------------------------
     use_distortion_pipeline: bool = True
     attack_jpeg: bool = False
     attack_gaussian_noise: bool = True
     attack_blur: bool = True
     attack_resize: bool = True
+    attack_noise_std: float = 0.01      # normalized [0,1] pixel units
+    attack_blur_strength: float = 0.1   # blend fraction of a 3x3 average blur
+    attack_resize_scale: float = 0.9
 
     def attack_config_dict(self) -> dict:
         """Shape expected by distortions.DistortionPipeline(config=...):
@@ -94,6 +97,9 @@ class Config:
                 "gaussian_noise": self.attack_gaussian_noise,
                 "blur": self.attack_blur,
                 "resize": self.attack_resize,
+                "noise_std": self.attack_noise_std,
+                "blur_strength": self.attack_blur_strength,
+                "resize_scale": self.attack_resize_scale,
             }
         }
 

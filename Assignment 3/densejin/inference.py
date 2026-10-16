@@ -20,6 +20,7 @@ from PIL import Image
 
 from config import get_config
 from model import DenseJIN
+from distortions import DistortionPipeline
 import utils
 
 
@@ -48,6 +49,8 @@ def main():
                          "If omitted, the images must already share the "
                          "same H,W and be even-sized (DWT requirement).")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    p.add_argument("--no_distortion", action="store_true",
+                   help="Extract from the clean stego image")
     args = p.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -59,19 +62,24 @@ def main():
         growth_rate=cfg.dense_growth_rate,
         num_layers=cfg.dense_num_layers,
         clamp=cfg.clamp,
-        unet_base_channels=cfg.unet_base_channels,
     ).to(args.device)
 
-    epoch, it = utils.load_checkpoint(args.checkpoint, model, map_location=args.device)
+    epoch, it = utils.load_checkpoint(
+        args.checkpoint, model, map_location=args.device,
+        expected_architecture_version=cfg.architecture_version)
     print(f"Loaded checkpoint from epoch {epoch} (iter {it})")
     model.eval()
 
     cover = load_image(args.cover, args.patch_size, args.device)
     secret = load_image(args.secret, args.patch_size, args.device)
+    distortion = (DistortionPipeline(cfg.attack_config_dict())
+                  if cfg.use_distortion_pipeline and not args.no_distortion
+                  else None)
 
     with torch.no_grad():
         stego, _ = model.embed(cover, secret)
-        _, secret_rec = model.extract(stego)
+        received = distortion.apply(stego) if distortion is not None else stego
+        _, secret_rec = model.extract(received)
 
     save_image(stego, os.path.join(args.out_dir, "stego.png"))
     save_image(secret_rec, os.path.join(args.out_dir, "recovered_secret.png"))

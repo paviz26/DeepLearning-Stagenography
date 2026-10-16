@@ -1,6 +1,6 @@
 # DenseJIN (PyTorch)
 
-Faithful PyTorch implementation of:
+PyTorch implementation inspired by:
 
 > Delin Duan, Shuyuan Shen, Songsen Yu, Yibo Yuan, Qidong Zhou, Haojie Lv,
 > Huanjie Lin, **"DenseJIN: Dense Depth Image Steganography Model With
@@ -41,44 +41,46 @@ python train.py --data_root ./data
 Every setting lives in `config.py`; the most common ones can also be
 overridden on the command line (`--epochs`, `--batch_size`,
 `--patch_size`, `--lr`, `--device`, `--max_side`, `--no_amp`,
-`--no_distortion`). Training automatically **resumes from the latest
-checkpoint** in `results/checkpoints/` if one exists (requirement #7) —
-just re-run the same command.
+`--no_distortion`). Corrected runs go to `results_reversible/` so they
+start independently of the legacy checkpoints in `results/`. Re-running
+the command resumes a compatible version-2 checkpoint in that directory.
 
 ### Robustness distortion pipeline (noise layer)
 
 `distortions.py` (`DistortionPipeline`) implements a differentiable
-noise layer — Gaussian noise, blur, resize (JPEG flag present but not
-yet implemented on the teammate's side) — inserted **between the
+noise layer — Gaussian noise, a mild blur blend, and a 10% resize — inserted **between the
 embedding network's stego output and the extraction network's input**,
-training-only, the same placement used by HiDDeN-style noise layers and
-by Paper 4 (MRIN)'s dynamic noise layer:
+in training and inference:
 
 ```
 cover, secret → DenseJIN embedding → stego image
                                          │
-                                 distortion pipeline   (train only)
+                                 normalized distortion pipeline
                                          │
                                  distorted stego image
                                          │
                                  DenseJIN extraction → recovered secret
 ```
 
-`L_emb` and `L_freq` still compare against the **clean** stego image;
-only the extraction path (and therefore `L_ext`) sees the distorted
-input, so the network learns to recover the secret despite channel
-noise without sacrificing cover-image fidelity. This is on by default
-(`config.use_distortion_pipeline = True`); pass `--no_distortion` to
-train the original, non-robust DenseJIN exactly as before. Validation
-metrics (`val_secret_recovery_*` in `metrics.csv`) are computed through
-the same distorted path as training, so the logged PSNR/SSIM reflect
-robustness, not just clean-channel recovery.
+All image tensors and channel outputs are clamped to `[0,1]`; the noise
+standard deviation is expressed in that normalized range. The channel
+settings are shared by training, validation, and inference. Use
+`--no_distortion` during training or inference for a clean-channel run.
 
-Outputs (requirement #3), written under `config.results_dir` (default
-`./results`):
+The transform itself is a series of affine-coupling blocks, so extraction
+reverses the exact sequence used by embedding. Extraction uses a fixed zero
+latent, and `L_latent` penalizes the embedding latent from drifting away
+from zero. This makes the receiver's latent reproducible without sending
+an extra image-sized tensor. The previous forward-only dense concatenation
+and 1×1 channel squeeze were removed from the invertible path because the
+channel squeeze discarded information that the reverse path could not
+recover.
+
+Outputs, written under `config.results_dir` (default
+`./results_reversible`):
 
 ```
-results/
+results_reversible/
 ├── plots/        # PNG curves updated every epoch: losses, PSNR, SSIM, MAE, RMSE
 ├── samples/
 │   └── epoch_00000/   # cover / secret / stego / recovered-secret PNGs
@@ -91,7 +93,7 @@ results/
 ## 4. Run inference with a trained checkpoint
 
 ```bash
-python inference.py --checkpoint results/checkpoints/epoch_00099.pth \
+python inference.py --checkpoint results_reversible/checkpoints/epoch_00099.pth \
     --cover my_cover.png --secret my_secret.png \
     --out_dir ./out --patch_size 128
 ```
@@ -105,41 +107,14 @@ python inference.py --checkpoint results/checkpoints/epoch_00099.pth \
 | Haar DWT / IDWT (Sec. III-B) | `model/dwt.py` | Perfectly-reconstructing, no learnable params. |
 | Dense block, Fig. 3 / Table II | `model/dense_block.py` | 5 conv layers, growth-rate 32, dense concatenation (Eq. 15), LeakyReLU on all but the last layer, last conv zero-initialised for stable start. |
 | Invertible block, Fig. 2 / Eq. 11-14 | `model/invertible_block.py` | Affine coupling with shared δ, φ, ρ, θ dense blocks; forward/inverse share weights. |
-| Dense Invertible Module (DIM), Sec. III-C / Eq. 8-10 | `model/dim.py` | 8 invertible blocks; blocks 1..7 chained in series; block 8 consumes the concatenation of all previous block outputs **and** the NIUM output, squeezed by the CSM (see below). |
-| Noninvertible Unet Module (NIUM), Fig. 4 | `model/unet.py` | Standard 4-level U-Net, `padding=1` everywhere so spatial size is preserved, as stated in the paper. |
-| Channel Squeeze Module (CSM) | `model/csm.py` | 1×1 conv projector. |
-| Losses (Eq. 17-20) | `losses.py` | `L_emb`, `L_ext`, `L_freq` with λ = (10, 1, 10) by default. |
+| Reversible block sequence | `model/dim.py` | All configured affine-coupling blocks run in series and are inverted in reverse order. |
+| Losses | `losses.py` | Cover, secret recovery, low-frequency, and zero-latent losses. |
 | Metrics (Eq. 21-25) | `metrics.py` | PSNR, SSIM (11×11 Gaussian window), MAE, RMSE. |
 | Algorithm 1 / 2 | `model/densejin.py` (`embed`, `extract`) | |
-| Robustness noise layer (Paper 4 / MRIN style) | `distortions.py`, wired into `train.py` | Gaussian noise + blur + resize between `embed()` and `extract()`, training-only. See "Robustness distortion pipeline" above. |
-
-### A note on the one genuinely underspecified part of the paper
-
-The paper describes the DIM's dense connection at a conceptual level
-(Eq. 8-10, Fig. 1) but the source code was not released and the exact
-tensor bookkeeping around the CSM/NIUM fusion into the *last* invertible
-block is not fully pinned down by the text alone. We resolved this
-ambiguity as follows, keeping strictly to what the paper *does* state:
-
-* Forward: blocks `1..n-1` are simple series (as written). Block `n`'s
-  input is the concatenation of **every** previous block's
-  `(g_c, g_s)` output plus the NIUM output, squeezed by the CSM back
-  down to the block's native channel width (`2 × 4 × image_channels`),
-  matching Eq. 9 and "the resulting outputs ... are then processed by
-  the CSM to adjust the channel count".
-* Backward: **no** dense concatenation is redone (per the paper: "in the
-  backward process ... the NIUM is not involved in the computation").
-  The whole `DIM+CSM` is inverted as a single black box taking
-  `(X_ste, Z)` directly, exactly matching Algorithm 2, line 3:
-  `(Xcov_rev, Xsec_rev) = I_Φ⁻¹(Xste, Z)`. This is consistent with the
-  paper's framing that some information (`r`) is *discarded* during
-  embedding and only approximately reconstructed during extraction
-  (hence `z` substitutes for `r`), rather than perfectly invertible.
-
-This interpretation is fully self-consistent, trains end-to-end, and
-reproduces every quantity the paper actually specifies (channel counts
-in Table II, block count = 8, loss weights, optimizer schedule, etc.)
-without inventing anything the paper does not state.
+Legacy NIUM and CSM source files remain in the repository for reference;
+the corrected model does not instantiate them. Existing checkpoints use
+the old, non-reversible architecture and are rejected by the version-2
+loader. Their files remain untouched in `results/`.
 
 ### float16 / mixed precision (requirement #5)
 

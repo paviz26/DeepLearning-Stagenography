@@ -98,16 +98,16 @@ def split_cover_secret(batch: torch.Tensor):
     return batch[:b], batch[b:2 * b]
 
 
-METRIC_KEYS = ["loss_total", "loss_emb", "loss_ext", "loss_freq",
+METRIC_KEYS = ["loss_total", "loss_emb", "loss_ext", "loss_freq", "loss_latent",
                "cover_stego_psnr", "cover_stego_ssim", "cover_stego_mae", "cover_stego_rmse",
                "secret_recovery_psnr", "secret_recovery_ssim", "secret_recovery_mae", "secret_recovery_rmse"]
 
 
-def _batch_stats(cover, secret, stego, secret_rec, criterion):
+def _batch_stats(cover, secret, stego, secret_rec, latent, criterion):
     """Losses + full metric suite for one (cover, secret, stego,
     secret_rec) batch. `stego`/`secret_rec` may be fp16 (under autocast);
     metrics are always computed in fp32."""
-    _, loss_dict = criterion(cover, stego, secret, secret_rec)
+    _, loss_dict = criterion(cover, stego, secret, secret_rec, latent)
 
     stego_f, secret_rec_f = stego.float(), secret_rec.float()
     m1 = compute_all_metrics(stego_f, cover)
@@ -143,7 +143,7 @@ def evaluate(model, loader, device, amp_dtype, use_amp, criterion,
 
         with torch.autocast(device_type="cuda" if device == "cuda" else "cpu",
                              dtype=amp_dtype, enabled=use_amp):
-            stego, _ = model.embed(cover, secret)
+            stego, latent = model.embed(cover, secret)
             # Robustness distortion layer (noise/blur/resize), applied
             # between the embedding and extraction networks exactly as
             # during training, so validation metrics reflect what the
@@ -151,7 +151,7 @@ def evaluate(model, loader, device, amp_dtype, use_amp, criterion,
             extract_input = distortion.apply(stego) if distortion is not None else stego
             _, secret_rec = model.extract(extract_input)
 
-        stats = _batch_stats(cover, secret, stego, secret_rec, criterion)
+        stats = _batch_stats(cover, secret, stego, secret_rec, latent, criterion)
         for k in METRIC_KEYS:
             agg[k] += stats[k]
         n += 1
@@ -211,7 +211,6 @@ def main():
         growth_rate=cfg.dense_growth_rate,
         num_layers=cfg.dense_num_layers,
         clamp=cfg.clamp,
-        unet_base_channels=cfg.unet_base_channels,
     ).to(device)
 
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr,
@@ -221,12 +220,13 @@ def main():
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
     criterion = DenseJINLoss(cfg.lambda_emb, cfg.lambda_ext,
-                              cfg.lambda_freq, cfg.norm_type)
+                              cfg.lambda_freq, cfg.norm_type,
+                              cfg.lambda_latent)
 
     # ------------------------------------------------------------------
-    # Robustness distortion pipeline (noise layer). Sits between the
-    # stego image produced by model.embed() and model.extract()'s input,
-    # training-only, matching the architecture diagram: embed -> stego
+    # Robustness distortion pipeline. Sits between the stego image
+    # produced by model.embed() and model.extract()'s input in training,
+    # validation, and inference: embed -> stego
     # -> distortion pipeline -> distorted stego -> extract -> recovered
     # secret. L_emb / L_freq still compare against the CLEAN stego image;
     # only the extraction path (and therefore L_ext) sees the distortion.
@@ -236,10 +236,13 @@ def main():
     if distortion is not None:
         print(f"[distortion] enabled -> jpeg={distortion.jpeg_enabled} "
               f"gaussian_noise={distortion.noise_enabled} "
-              f"blur={distortion.blur_enabled} resize={distortion.resize_enabled}")
+              f"blur={distortion.blur_enabled} resize={distortion.resize_enabled} "
+              f"noise_std={distortion.noise_std} "
+              f"blur_strength={distortion.blur_strength} "
+              f"resize_scale={distortion.resize_scale}")
     else:
         print("[distortion] disabled (--no_distortion): training the "
-              "original, non-robust DenseJIN.")
+              "corrected model on a clean channel.")
 
     # ------------------------------------------------------------------
     # Resume
@@ -251,7 +254,8 @@ def main():
             print(f"[resume] loading {ckpt_path}")
             epoch_loaded, global_iter = utils.load_checkpoint(
                 ckpt_path, model, optimizer, scheduler, scaler,
-                map_location=device)
+                map_location=device,
+                expected_architecture_version=cfg.architecture_version)
             start_epoch = epoch_loaded + 1
             print(f"[resume] resuming from epoch {start_epoch}, "
                   f"global_iter {global_iter}")
@@ -284,14 +288,14 @@ def main():
 
             with torch.autocast(device_type="cuda" if device == "cuda" else "cpu",
                                  dtype=amp_dtype, enabled=use_amp):
-                stego, _ = model.embed(cover, secret)
-                # Noise layer: distort the stego image before extraction
-                # (training-only robustness mechanism, see distortions.py
-                # and the architecture diagram). L_emb/L_freq below still
+                stego, latent = model.embed(cover, secret)
+                # Distort the stego image before extraction, as in validation
+                # and inference. L_emb/L_freq still
                 # compare against the clean `stego`, matching the diagram.
                 extract_input = distortion.apply(stego) if distortion is not None else stego
                 _, secret_rec = model.extract(extract_input)
-                loss, loss_dict = criterion(cover, stego, secret, secret_rec)
+                loss, loss_dict = criterion(
+                    cover, stego, secret, secret_rec, latent)
 
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
@@ -329,6 +333,7 @@ def main():
                       f"emb={loss_dict['loss_emb']:.4f} "
                       f"ext={loss_dict['loss_ext']:.4f} "
                       f"freq={loss_dict['loss_freq']:.4f} "
+                      f"latent={loss_dict['loss_latent']:.4f} "
                       f"cov/ste PSNR={step_stats['cover_stego_psnr']:.3f} "
                       f"sec/rec PSNR={step_stats['secret_recovery_psnr']:.3f} "
                       f"lr={lr_now:.3e}")

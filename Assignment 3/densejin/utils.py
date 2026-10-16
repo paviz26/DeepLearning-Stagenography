@@ -64,8 +64,16 @@ def find_latest_checkpoint(checkpoints_dir):
 
 
 def load_checkpoint(path, model, optimizer=None, scheduler=None, scaler=None,
-                     map_location="cpu"):
+                    map_location="cpu", expected_architecture_version=None):
     ckpt = torch.load(path, map_location=map_location, weights_only=True)
+    if expected_architecture_version is not None:
+        saved_version = ckpt.get("config", {}).get("architecture_version", 1)
+        if saved_version != expected_architecture_version:
+            raise ValueError(
+                f"Checkpoint architecture_version={saved_version} is not "
+                f"compatible with version {expected_architecture_version}. "
+                "Choose a fresh results directory to train this architecture."
+            )
     model.load_state_dict(ckpt["model_state_dict"])
     if optimizer is not None and ckpt.get("optimizer_state_dict") is not None:
         optimizer.load_state_dict(ckpt["optimizer_state_dict"])
@@ -145,6 +153,7 @@ PLOT_SPECS = [
     ("loss_emb", "Embedding loss (L_emb)", "loss_emb.png"),
     ("loss_ext", "Extracting loss (L_ext)", "loss_ext.png"),
     ("loss_freq", "Low-frequency wavelet loss (L_freq)", "loss_freq.png"),
+    ("loss_latent", "Zero-latent regularization", "loss_latent.png"),
     ("cover_stego_psnr", "Cover/Stego PSNR (dB)", "psnr_cover_stego.png"),
     ("secret_recovery_psnr", "Secret/Recovery PSNR (dB)", "psnr_secret_recovery.png"),
     ("cover_stego_ssim", "Cover/Stego SSIM", "ssim_cover_stego.png"),
