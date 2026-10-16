@@ -10,11 +10,13 @@ from torch.utils.tensorboard import SummaryWriter
 import datasets
 import viz
 import warnings
-from util import gauss_noise, mse_loss, computePSNR, dwt, iwt
-from distortions import DistortionPipeline
+from util import attack, gauss_noise, mse_loss, computePSNR, dwt, iwt
 import torchvision
 import os
 import csv
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
 
 # 网络参数数量
 
@@ -27,7 +29,7 @@ def load(net, optim, name, load_opt=True):
     return net, optim
 
 
-def embed_attack(net, input_img, distortion):
+def embed_attack(net, input_img, attack_method):
     #################
     #    forward:   #
     #################
@@ -40,9 +42,7 @@ def embed_attack(net, input_img, distortion):
     #################
     #   attack:   #
     #################
-    # Same channel as DenseJIN: Gaussian noise -> mild blur -> 10% resize.
-    # JPEG, rounding, and the legacy mixed attacks are disabled.
-    attack_container = distortion.apply(container_img) if distortion is not None else container_img
+    attack_container = attack(container_img, attack_method)
     input_container = dwt(attack_container)
 
     return container_img, attack_container, output_z, output_container, input_container
@@ -50,7 +50,8 @@ def embed_attack(net, input_img, distortion):
 
 def save_validation_samples(epoch, host, secret, container, extracted, batch_index):
     """Save named images and a side-by-side comparison for this validation batch."""
-    epoch_dir = os.path.join(c.IMAGE_PATH, f'epoch_{epoch:05d}')
+    epoch_name = f'epoch_{epoch:05d}' if isinstance(epoch, (int, np.integer)) else f'epoch_{epoch}'
+    epoch_dir = os.path.join(c.IMAGE_PATH, epoch_name)
     os.makedirs(epoch_dir, exist_ok=True)
     labels = ('host', 'secret', 'stego', 'recovered_secret')
     tensors = (host, secret, container, extracted)
@@ -64,9 +65,79 @@ def save_validation_samples(epoch, host, secret, container, extracted, batch_ind
         torchvision.utils.save_image(comparison, os.path.join(epoch_dir, f'{prefix}_comparison.png'),
                                      nrow=4, padding=4)
 
+
+def batch_metrics(prediction, target):
+    """DenseJIN-style image metrics for images in [0, 1]."""
+    import torch.nn.functional as F
+    prediction, target = prediction.float().clamp(0, 1), target.float().clamp(0, 1)
+    diff = (prediction - target) * 255.0
+    mse = diff.square().mean()
+    psnr = 100.0 if mse.item() == 0 else (10 * torch.log10(255.0 ** 2 / mse)).item()
+    # Gaussian-window SSIM, matching DenseJIN's metric implementation.
+    channel, dtype, device = prediction.shape[1], prediction.dtype, prediction.device
+    coords = torch.arange(11, dtype=dtype, device=device) - 5
+    gaussian = torch.exp(-(coords ** 2) / (2 * 1.5 ** 2)); gaussian /= gaussian.sum()
+    window = (gaussian[:, None] @ gaussian[None, :]).expand(channel, 1, 11, 11).contiguous()
+    mu_x = F.conv2d(prediction, window, padding=5, groups=channel)
+    mu_y = F.conv2d(target, window, padding=5, groups=channel)
+    vx = F.conv2d(prediction.square(), window, padding=5, groups=channel) - mu_x.square()
+    vy = F.conv2d(target.square(), window, padding=5, groups=channel) - mu_y.square()
+    cov = F.conv2d(prediction * target, window, padding=5, groups=channel) - mu_x * mu_y
+    ssim = (((2 * mu_x * mu_y + .01 ** 2) * (2 * cov + .03 ** 2)) /
+            ((mu_x.square() + mu_y.square() + .01 ** 2) * (vx + vy + .03 ** 2))).mean().item()
+    return {'psnr': psnr, 'ssim': ssim, 'mae': diff.abs().mean().item(),
+            'rmse': torch.sqrt(mse).item()}
+
+
+PLOT_SPECS = [
+    ('loss_total', 'Total loss', 'loss_total.png'),
+    ('loss_c', 'Embedding loss (cover)', 'loss_emb.png'),
+    ('loss_s', 'Extraction loss (secret)', 'loss_ext.png'),
+    ('psnr_c', 'Cover/Stego PSNR (dB)', 'psnr_cover_stego.png'),
+    ('psnr_s', 'Secret/Recovery PSNR (dB)', 'psnr_secret_recovery.png'),
+    ('ssim_c', 'Cover/Stego SSIM', 'ssim_cover_stego.png'),
+    ('ssim_s', 'Secret/Recovery SSIM', 'ssim_secret_recovery.png'),
+    ('mae_c', 'Cover/Stego MAE', 'mae_cover_stego.png'),
+    ('mae_s', 'Secret/Recovery MAE', 'mae_secret_recovery.png'),
+    ('rmse_c', 'Cover/Stego RMSE', 'rmse_cover_stego.png'),
+    ('rmse_s', 'Secret/Recovery RMSE', 'rmse_secret_recovery.png'),
+]
+
+
+def write_epoch_metrics(epoch, train_metrics, val_metrics):
+    metrics_dir = os.path.join(c.RESULTS_PATH, 'metrics')
+    plots_dir = os.path.join(c.RESULTS_PATH, 'plots')
+    os.makedirs(metrics_dir, exist_ok=True); os.makedirs(plots_dir, exist_ok=True)
+    path = os.path.join(metrics_dir, 'metrics.csv')
+    row = {'epoch': epoch}
+    row.update({f'train_{k}': v for k, v in train_metrics.items()})
+    row.update({f'val_{k}': v for k, v in val_metrics.items()})
+    exists = os.path.isfile(path)
+    with open(path, 'a', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=list(row))
+        if not exists: writer.writeheader()
+        writer.writerow(row)
+    with open(path, newline='') as f: rows = list(csv.DictReader(f))
+    epochs = [int(r['epoch']) for r in rows]
+    for key, title, filename in PLOT_SPECS:
+        plt.figure(figsize=(6, 4))
+        for split, style in (('train', '-'), ('val', '--')):
+            col = f'{split}_{key}'
+            if col in rows[0]:
+                plt.plot(epochs, [float(r[col]) for r in rows], style, marker='o', markersize=2, label=split)
+        plt.xlabel('Epoch'); plt.ylabel(title); plt.title(title); plt.legend(); plt.grid(True, alpha=.3)
+        plt.tight_layout(); plt.savefig(os.path.join(plots_dir, filename), dpi=150); plt.close()
+    plt.figure(figsize=(7, 5))
+    for key, label in (('loss_c', 'L_emb'), ('loss_s', 'L_ext'), ('loss_total', 'L_total')):
+        for split, style in (('train', '-'), ('val', '--')):
+            col = f'{split}_{key}'
+            if col in rows[0]: plt.plot(epochs, [float(r[col]) for r in rows], style, label=f'{label} ({split})')
+    plt.xlabel('Epoch'); plt.ylabel('Loss'); plt.title('Training & validation losses'); plt.legend(fontsize=8); plt.grid(True, alpha=.3)
+    plt.tight_layout(); plt.savefig(os.path.join(plots_dir, 'all_losses.png'), dpi=150); plt.close()
+
 def train_epoch(net, step, optim=None, attack_method=None, i_epoch=None, writer=None, mode='train', lam=(1.0, 1.0), device='cuda', scaler=None):
     r_loss_list, g_loss_list, pre_loss_list, post_loss_list, psnr_c, psnr_s, total_loss_list = [], [], [], [], [], [], []
-    distortion = DistortionPipeline(c.attack_config_dict()) if c.use_distortion_pipeline else None
+    metric_values = {f'{name}_{suffix}': [] for suffix in ('c', 's') for name in ('psnr', 'ssim', 'mae', 'rmse')}
     lam_c, lam_s = lam
     if mode != 'train':
         dataloader = datasets.testloader
@@ -85,7 +156,7 @@ def train_epoch(net, step, optim=None, attack_method=None, i_epoch=None, writer=
 
         input_img = torch.cat((host_input, secret_input), 1)
         with torch.cuda.amp.autocast(enabled=c.fp16_training and str(device).startswith('cuda')):
-            steg_img, attack_container, output_z, output_container, input_container = embed_attack(net, input_img, distortion)
+            steg_img, attack_container, output_z, output_container, input_container = embed_attack(net, input_img, attack_method)
 
         if step == 1 or step == 2:
             input_container = net.pre_enhance(attack_container)
@@ -118,9 +189,11 @@ def train_epoch(net, step, optim=None, attack_method=None, i_epoch=None, writer=
         host = host.clip(0, 1)
         container = steg_img.clip(0, 1)
 
-        psnr_temp = computePSNR(extracted, secret)
+        metric_s = batch_metrics(extracted, secret)
+        metric_c = batch_metrics(steg_img, host)
+        psnr_temp = metric_s['psnr']
         psnr_s.append(psnr_temp)
-        psnr_temp_c = computePSNR(host, container)
+        psnr_temp_c = metric_c['psnr']
         psnr_c.append(psnr_temp_c)
 
         if step == 1:
@@ -149,6 +222,11 @@ def train_epoch(net, step, optim=None, attack_method=None, i_epoch=None, writer=
         r_loss_list.append(s_loss.item())
         total_loss_list.append(total_loss.item())
 
+        if mode != 'test':
+            for suffix, metrics in (('c', metric_c), ('s', metric_s)):
+                for metric_name, metric_value in metrics.items():
+                    metric_values[f'{metric_name}_{suffix}'].append(metric_value)
+
     if mode == 'val':
         before = 'val_'
     else:
@@ -161,11 +239,10 @@ def train_epoch(net, step, optim=None, attack_method=None, i_epoch=None, writer=
         writer.add_scalars(f"{before}PSNR_C", {f"{before}average psnr": np.mean(psnr_c)}, i_epoch)
         writer.add_scalars(f"{before}Loss", {f"{before}Loss": np.mean(total_loss_list)}, i_epoch)
 
-    return {
-        'loss': float(np.mean(total_loss_list)),
-        'PSNR_C': float(np.mean(psnr_c)),
-        'PSNR_S': float(np.mean(psnr_s)),
-    }
+    summary = {key: float(np.mean(values)) for key, values in metric_values.items()}
+    summary.update(loss_c=float(np.mean(g_loss_list)), loss_s=float(np.mean(r_loss_list)),
+                   loss_total=float(np.mean(total_loss_list)))
+    return (np.mean(total_loss_list), summary) if mode != 'test' else np.mean(total_loss_list)
 
 
 
@@ -185,15 +262,15 @@ def train(net, step, optim, weight_scheduler, attack_method, start_epoch, end_ep
         #################
         #     train:    #
         #################
-        train_metrics = train_epoch(net, step, optim, attack_method, i_epoch, writer=writer, lam=lam, scaler=scaler)
+        train_loss, train_metrics = train_epoch(net, step, optim, attack_method, i_epoch, writer=writer, lam=lam, scaler=scaler)
 
         #################
         #     val:    #
         #################
         if i_epoch % c.val_freq == 0:
             with torch.no_grad():
-                val_metrics = train_epoch(net, step, optim, attack_method, i_epoch, mode='val', writer=writer, lam=lam)
-                val_loss = val_metrics['loss']
+                val_loss, val_metrics = train_epoch(net, step, optim, attack_method, i_epoch, mode='val', writer=writer, lam=lam)
+                write_epoch_metrics(i_epoch, train_metrics, val_metrics)
 
             if val_loss < best_val_loss:
                 best_val_loss = val_loss
@@ -203,16 +280,9 @@ def train(net, step, optim, weight_scheduler, attack_method, start_epoch, end_ep
             else:
                 epochs_without_improvement += 1
 
-        info = [np.round(train_metrics['loss'], 2), np.round(val_loss, 2), np.round(np.log10(optim.param_groups[0]['lr']), 2), attack_method]
+        info = [np.round(train_loss, 2), np.round(val_loss, 2), np.round(np.log10(optim.param_groups[0]['lr']), 2), attack_method]
 
         viz.show_loss(visualizer, info)
-
-        if i_epoch % c.val_freq == 0:
-            viz.log_epoch(os.path.join(c.RESULTS_PATH, 'metrics'),
-                          os.path.join(c.RESULTS_PATH, 'plots'),
-                          {'epoch': i_epoch,
-                           **{f'train_{k}': v for k, v in train_metrics.items()},
-                           **{f'val_{k}': v for k, v in val_metrics.items()}})
 
         if i_epoch > 0 and (i_epoch % c.SAVE_freq) == 0:
             torch.save({'opt': optim.state_dict(),
@@ -291,18 +361,12 @@ def main(attack_method, step, load_path='', start_epoch=0, end_epoch = 1600, lam
 
     visualizer = viz.Visualizer(c.loss_names)
     train(net, step, optim, weight_scheduler, attack_method, start_epoch, end_epoch, visualizer, expinfo=expinfo, lam=lam)
-    test_metrics = train_epoch(net, attack_method=attack_method, mode='test', step=step)
-    test_path = os.path.join(c.RESULTS_PATH, 'metrics', 'test_metrics.csv')
-    os.makedirs(os.path.dirname(test_path), exist_ok=True)
-    with open(test_path, 'w', newline='') as f:
-        writer = csv.DictWriter(f, fieldnames=['split', *test_metrics.keys()])
-        writer.writeheader()
-        writer.writerow({'split': 'test', **test_metrics})
-
+    train_epoch(net, step=step, attack_method=attack_method, mode='test')
+    calculate_PSNR_SSIM.main(f'{expinfo}')
 
 
 if __name__ == '__main__':
-    attack_method = 'noise_blur_resize'
+    attack_method = 'gaussian10'
     lambda_c = 1.0
     lambda_s = 1.0
     lam = (lambda_c, lambda_s)
