@@ -18,6 +18,29 @@ betas = (0.5, 0.999)
 weight_step = 200
 gamma = 0.5
 
+# Keep PRIS channel distortions identical to Assignment 3/DenseJIN/config.py.
+# JPEG is disabled there; Gaussian noise, blur, and resize are enabled.
+use_distortion_pipeline = True
+attack_jpeg = False
+attack_gaussian_noise = True
+attack_blur = True
+attack_resize = True
+attack_noise_std = 0.01
+attack_blur_strength = 0.1
+attack_resize_scale = 0.9
+
+
+def attack_config_dict():
+    return {'attacks': {
+        'jpeg': attack_jpeg,
+        'gaussian_noise': attack_gaussian_noise,
+        'blur': attack_blur,
+        'resize': attack_resize,
+        'noise_std': attack_noise_std,
+        'blur_strength': attack_blur_strength,
+        'resize_scale': attack_resize_scale,
+    }}
+
 # Val:
 cropsize_val = 224
 batchsize_val = 2

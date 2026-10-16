@@ -10,9 +10,11 @@ from torch.utils.tensorboard import SummaryWriter
 import datasets
 import viz
 import warnings
-from util import attack, gauss_noise, mse_loss, computePSNR, dwt, iwt
+from util import gauss_noise, mse_loss, computePSNR, dwt, iwt
+from distortions import DistortionPipeline
 import torchvision
 import os
+import csv
 
 # 网络参数数量
 
@@ -25,7 +27,7 @@ def load(net, optim, name, load_opt=True):
     return net, optim
 
 
-def embed_attack(net, input_img, attack_method):
+def embed_attack(net, input_img, distortion):
     #################
     #    forward:   #
     #################
@@ -38,7 +40,9 @@ def embed_attack(net, input_img, attack_method):
     #################
     #   attack:   #
     #################
-    attack_container = attack(container_img, attack_method)
+    # Same channel as DenseJIN: Gaussian noise -> mild blur -> 10% resize.
+    # JPEG, rounding, and the legacy mixed attacks are disabled.
+    attack_container = distortion.apply(container_img) if distortion is not None else container_img
     input_container = dwt(attack_container)
 
     return container_img, attack_container, output_z, output_container, input_container
@@ -62,6 +66,7 @@ def save_validation_samples(epoch, host, secret, container, extracted, batch_ind
 
 def train_epoch(net, step, optim=None, attack_method=None, i_epoch=None, writer=None, mode='train', lam=(1.0, 1.0), device='cuda', scaler=None):
     r_loss_list, g_loss_list, pre_loss_list, post_loss_list, psnr_c, psnr_s, total_loss_list = [], [], [], [], [], [], []
+    distortion = DistortionPipeline(c.attack_config_dict()) if c.use_distortion_pipeline else None
     lam_c, lam_s = lam
     if mode != 'train':
         dataloader = datasets.testloader
@@ -80,7 +85,7 @@ def train_epoch(net, step, optim=None, attack_method=None, i_epoch=None, writer=
 
         input_img = torch.cat((host_input, secret_input), 1)
         with torch.cuda.amp.autocast(enabled=c.fp16_training and str(device).startswith('cuda')):
-            steg_img, attack_container, output_z, output_container, input_container = embed_attack(net, input_img, attack_method)
+            steg_img, attack_container, output_z, output_container, input_container = embed_attack(net, input_img, distortion)
 
         if step == 1 or step == 2:
             input_container = net.pre_enhance(attack_container)
@@ -156,7 +161,11 @@ def train_epoch(net, step, optim=None, attack_method=None, i_epoch=None, writer=
         writer.add_scalars(f"{before}PSNR_C", {f"{before}average psnr": np.mean(psnr_c)}, i_epoch)
         writer.add_scalars(f"{before}Loss", {f"{before}Loss": np.mean(total_loss_list)}, i_epoch)
 
-    return np.mean(total_loss_list)
+    return {
+        'loss': float(np.mean(total_loss_list)),
+        'PSNR_C': float(np.mean(psnr_c)),
+        'PSNR_S': float(np.mean(psnr_s)),
+    }
 
 
 
@@ -176,14 +185,15 @@ def train(net, step, optim, weight_scheduler, attack_method, start_epoch, end_ep
         #################
         #     train:    #
         #################
-        train_loss = train_epoch(net, step, optim, attack_method, i_epoch, writer=writer, lam=lam, scaler=scaler)
+        train_metrics = train_epoch(net, step, optim, attack_method, i_epoch, writer=writer, lam=lam, scaler=scaler)
 
         #################
         #     val:    #
         #################
         if i_epoch % c.val_freq == 0:
             with torch.no_grad():
-                val_loss = train_epoch(net, step, optim, attack_method, i_epoch, mode='val', writer=writer, lam=lam)
+                val_metrics = train_epoch(net, step, optim, attack_method, i_epoch, mode='val', writer=writer, lam=lam)
+                val_loss = val_metrics['loss']
 
             if val_loss < best_val_loss:
                 best_val_loss = val_loss
@@ -193,9 +203,16 @@ def train(net, step, optim, weight_scheduler, attack_method, start_epoch, end_ep
             else:
                 epochs_without_improvement += 1
 
-        info = [np.round(train_loss, 2), np.round(val_loss, 2), np.round(np.log10(optim.param_groups[0]['lr']), 2), attack_method]
+        info = [np.round(train_metrics['loss'], 2), np.round(val_loss, 2), np.round(np.log10(optim.param_groups[0]['lr']), 2), attack_method]
 
         viz.show_loss(visualizer, info)
+
+        if i_epoch % c.val_freq == 0:
+            viz.log_epoch(os.path.join(c.RESULTS_PATH, 'metrics'),
+                          os.path.join(c.RESULTS_PATH, 'plots'),
+                          {'epoch': i_epoch,
+                           **{f'train_{k}': v for k, v in train_metrics.items()},
+                           **{f'val_{k}': v for k, v in val_metrics.items()}})
 
         if i_epoch > 0 and (i_epoch % c.SAVE_freq) == 0:
             torch.save({'opt': optim.state_dict(),
@@ -274,13 +291,18 @@ def main(attack_method, step, load_path='', start_epoch=0, end_epoch = 1600, lam
 
     visualizer = viz.Visualizer(c.loss_names)
     train(net, step, optim, weight_scheduler, attack_method, start_epoch, end_epoch, visualizer, expinfo=expinfo, lam=lam)
-    train_epoch(net, attack_method=attack_method, mode='test', step=step)
-    calculate_PSNR_SSIM.main(f'{expinfo}')
+    test_metrics = train_epoch(net, attack_method=attack_method, mode='test', step=step)
+    test_path = os.path.join(c.RESULTS_PATH, 'metrics', 'test_metrics.csv')
+    os.makedirs(os.path.dirname(test_path), exist_ok=True)
+    with open(test_path, 'w', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=['split', *test_metrics.keys()])
+        writer.writeheader()
+        writer.writerow({'split': 'test', **test_metrics})
 
 
 
 if __name__ == '__main__':
-    attack_method = 'gaussian10'
+    attack_method = 'noise_blur_resize'
     lambda_c = 1.0
     lambda_s = 1.0
     lam = (lambda_c, lambda_s)

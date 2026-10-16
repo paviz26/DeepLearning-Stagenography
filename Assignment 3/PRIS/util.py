@@ -1,9 +1,7 @@
 import os
 import logging
-import random
 from datetime import datetime
 import torch
-from DiffJPEG import DiffJPEG
 from modules.Unet_common import IWT, DWT
 
 
@@ -26,50 +24,13 @@ def setup_logger(logger_name, root, phase, level=logging.INFO, screen=False, tof
         sh.setFormatter(formatter)
         lg.addHandler(sh)
 
-def round_diff(x):
-    sign = torch.ones_like(x)
-    sign[torch.floor(x) % 2 == 0] = -1
-    y = sign * torch.cos(x * torch.pi) / 2
-    out = torch.round(x) + y - y.detach()
-    return out
+# Legacy rounding/JPEG/mixed distortion implementations are disabled.
+
 
 def attack(img, method):
-
-    if method[:8] == 'gaussian':
-        level = int(method[8:])
-        img = img + level * torch.randn(img.shape).to(img.device) / 255.
-        img = img.clip(0, 1)
-
-
-    elif method[:7] == 'JPEG Q=':
-        level = int(method[7:])
-        size = img.shape
-        img = img * 255
-        jpeg = DiffJPEG(size[-1], size[-2], differentiable=True, quality=level).to(img.device)
-        img = jpeg(img)
-        img = img / 255
-
-    elif method == 'round':
-        img = img * 255
-        img = round_diff(img)
-        img = img / 255
-
-
-    elif method == 'none':
-        pass
-
-    elif method == 'mix':
-        img = attack(img, 'round')
-        rand = random.choice(['gaussian1', 'gaussian10', 'JPEG Q=90', 'JPEG Q=80'])
-        img = attack(img, rand)
-
-    elif method == 'mix2':
-        rand = random.choice(['gaussian1', 'gaussian10', 'JPEG Q=90', 'JPEG Q=80', 'round', 'gaussian10', 'JPEG Q=80'])
-        img = attack(img, rand)
-
-    else:
-        print('no attack is taken')
-
+    # Legacy PRIS attacks (gaussianN, JPEG, rounding, mix, mix2) are
+    # intentionally disabled. The shared DenseJIN DistortionPipeline in
+    # main.py is the only channel distortion path.
     return img
 
 def gauss_noise(shape):
