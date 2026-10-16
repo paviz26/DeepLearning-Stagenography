@@ -3,7 +3,7 @@ import os
 # Super parameters
 clamp = 2.0
 channels_in = 3
-log10_lr = -4.5
+log10_lr = -4
 lr = 10 ** log10_lr
 weight_decay = 1e-5
 init_scale = 0.01
@@ -49,7 +49,7 @@ patience = 5
 RESULTS_PATH = os.path.join(os.path.dirname(__file__), 'results')
 MODEL_PATH = os.path.join(RESULTS_PATH, 'checkpoints') + os.sep
 checkpoint_on_error = True
-SAVE_freq = 50
+SAVE_freq = 5
 
 IMAGE_PATH = os.path.join(RESULTS_PATH, 'samples') + os.sep
 IMAGE_PATH_host= IMAGE_PATH + 'host/'
