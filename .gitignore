@@ -222,3 +222,5 @@ __marimo__/
 /dataset/
 *.png
 *.pth
+/Assignment 3/PRIS/runs/
+/Assignment 3/PRIS/results/

@@ -1,3 +1,5 @@
+import os
+
 # Super parameters
 clamp = 2.0
 channels_in = 3
@@ -10,7 +12,7 @@ init_scale = 0.01
 device_ids = [0]
 
 # Train:
-batch_size = 4
+batch_size = 8
 cropsize = 224
 betas = (0.5, 0.999)
 weight_step = 200
@@ -20,12 +22,13 @@ gamma = 0.5
 cropsize_val = 224
 batchsize_val = 2
 shuffle_val = False
-val_freq = 10
+val_freq = 1
 
 
 # Dataset
-TRAIN_PATH = '/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_train_HR'
-VAL_PATH = '/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_valid_HR'
+_DATA_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'dataset', 'DIV2K', 'prepared_ank'))
+TRAIN_PATH = os.path.join(_DATA_ROOT, 'DIV2K_train_HR')
+VAL_PATH = os.path.join(_DATA_ROOT, 'DIV2K_valid_HR')
 format_train = 'png'
 format_val = 'png'
 
@@ -36,14 +39,19 @@ silent = False
 live_visualization = False
 progress_bar = True
 
+# Training precision and early stopping
+fp16_training = True
+patience = 5
+
 
 # Saving checkpoints:
 
-MODEL_PATH = 'model/'
+RESULTS_PATH = os.path.join(os.path.dirname(__file__), 'results')
+MODEL_PATH = os.path.join(RESULTS_PATH, 'checkpoints') + os.sep
 checkpoint_on_error = True
 SAVE_freq = 50
 
-IMAGE_PATH = 'image/'
+IMAGE_PATH = os.path.join(RESULTS_PATH, 'samples') + os.sep
 IMAGE_PATH_host= IMAGE_PATH + 'host/'
 IMAGE_PATH_secret = IMAGE_PATH + 'secret/'
 IMAGE_PATH_container = IMAGE_PATH + 'container/'

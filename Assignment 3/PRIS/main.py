@@ -12,6 +12,7 @@ import viz
 import warnings
 from util import attack, gauss_noise, mse_loss, computePSNR, dwt, iwt
 import torchvision
+import os
 
 # 网络参数数量
 
@@ -42,7 +43,24 @@ def embed_attack(net, input_img, attack_method):
 
     return container_img, attack_container, output_z, output_container, input_container
 
-def train_epoch(net, step, optim=None, attack_method=None, i_epoch=None, writer=None, mode='train', lam=(1.0, 1.0), device='cuda'):
+
+def save_validation_samples(epoch, host, secret, container, extracted, batch_index):
+    """Save named images and a side-by-side comparison for this validation batch."""
+    epoch_dir = os.path.join(c.IMAGE_PATH, f'epoch_{epoch:05d}')
+    os.makedirs(epoch_dir, exist_ok=True)
+    labels = ('host', 'secret', 'stego', 'recovered_secret')
+    tensors = (host, secret, container, extracted)
+    for sample_index in range(host.shape[0]):
+        prefix = f'batch_{batch_index:05d}_sample_{sample_index}'
+        for label, tensor in zip(labels, tensors):
+            torchvision.utils.save_image(tensor[sample_index].clamp(0, 1),
+                                         os.path.join(epoch_dir, f'{prefix}_{label}.png'))
+        comparison = torch.cat([tensor[sample_index:sample_index + 1].clamp(0, 1)
+                                for tensor in tensors], dim=0)
+        torchvision.utils.save_image(comparison, os.path.join(epoch_dir, f'{prefix}_comparison.png'),
+                                     nrow=4, padding=4)
+
+def train_epoch(net, step, optim=None, attack_method=None, i_epoch=None, writer=None, mode='train', lam=(1.0, 1.0), device='cuda', scaler=None):
     r_loss_list, g_loss_list, pre_loss_list, post_loss_list, psnr_c, psnr_s, total_loss_list = [], [], [], [], [], [], []
     lam_c, lam_s = lam
     if mode != 'train':
@@ -61,7 +79,8 @@ def train_epoch(net, step, optim=None, attack_method=None, i_epoch=None, writer=
         secret_input = dwt(secret)
 
         input_img = torch.cat((host_input, secret_input), 1)
-        steg_img, attack_container, output_z, output_container, input_container = embed_attack(net, input_img, attack_method)
+        with torch.cuda.amp.autocast(enabled=c.fp16_training and str(device).startswith('cuda')):
+            steg_img, attack_container, output_z, output_container, input_container = embed_attack(net, input_img, attack_method)
 
         if step == 1 or step == 2:
             input_container = net.pre_enhance(attack_container)
@@ -70,21 +89,24 @@ def train_epoch(net, step, optim=None, attack_method=None, i_epoch=None, writer=
         #################
         #   backward:   #
         #################
-        output_rev = torch.cat((input_container, output_z), 1)
-        output_image = net(output_rev, rev=True)
-        extracted = output_image.narrow(1, 4 * c.channels_in,
-                                         output_image.shape[1] - 4 * c.channels_in)
-        extracted = iwt(extracted)
-        if step == 1 or step == 2:
-            extracted = net.post_enhance(extracted)
+        with torch.cuda.amp.autocast(enabled=c.fp16_training and str(device).startswith('cuda')):
+            output_rev = torch.cat((input_container, output_z), 1)
+            output_image = net(output_rev, rev=True)
+            extracted = output_image.narrow(1, 4 * c.channels_in,
+                                             output_image.shape[1] - 4 * c.channels_in)
+            extracted = iwt(extracted)
+            if step == 1 or step == 2:
+                extracted = net.post_enhance(extracted)
 
 
         #################
         #     loss:     #
         #################
 
-        c_loss = mse_loss(steg_img, host)
-        s_loss = mse_loss(extracted, secret)
+        # The model runs under FP16 autocast, while summed MSE stays FP32 to
+        # avoid overflow for image-sized reductions.
+        c_loss = mse_loss(steg_img.float(), host.float())
+        s_loss = mse_loss(extracted.float(), secret.float())
 
         extracted = extracted.clip(0, 1)
         secret = secret.clip(0, 1)
@@ -103,15 +125,20 @@ def train_epoch(net, step, optim=None, attack_method=None, i_epoch=None, writer=
 
 
         if mode == 'train':
-            total_loss.backward()
-            optim.step()
+            if scaler is not None and scaler.is_enabled():
+                scaler.scale(total_loss).backward()
+                scaler.step(optim)
+                scaler.update()
+            else:
+                total_loss.backward()
+                optim.step()
             optim.zero_grad()
 
         elif mode == 'test':
-            torchvision.utils.save_image(host, c.IMAGE_PATH_host + '%.5d.png' % i_batch)
-            torchvision.utils.save_image(container, c.IMAGE_PATH_container + '%.5d.png' % i_batch)
-            torchvision.utils.save_image(secret, c.IMAGE_PATH_secret + '%.5d.png' % i_batch)
-            torchvision.utils.save_image(extracted, c.IMAGE_PATH_extracted + '%.5d.png' % i_batch)
+            save_validation_samples('test', host, secret, container, extracted, i_batch)
+
+        if mode == 'val':
+            save_validation_samples(i_epoch, host, secret, container, extracted, i_batch)
 
         g_loss_list.append(c_loss.item())
         r_loss_list.append(s_loss.item())
@@ -135,15 +162,21 @@ def train_epoch(net, step, optim=None, attack_method=None, i_epoch=None, writer=
 
 def train(net, step, optim, weight_scheduler, attack_method, start_epoch, end_epoch, visualizer=None, expinfo='', lam=(1.0, 1.0)):
 
+    os.makedirs(c.MODEL_PATH, exist_ok=True)
+    os.makedirs(c.IMAGE_PATH, exist_ok=True)
+    os.makedirs('final_state', exist_ok=True)
     writer = SummaryWriter(comment=expinfo, filename_suffix="steg")
-    val_loss = train_epoch(net, step, optim, attack_method, start_epoch, mode='val', writer=writer, lam=lam)
+    val_loss = 0.0
+    scaler = torch.cuda.amp.GradScaler(enabled=c.fp16_training and torch.cuda.is_available())
+    best_val_loss = float('inf')
+    epochs_without_improvement = 0
 
     for i_epoch in range(start_epoch + 1, end_epoch + 1):
 
         #################
         #     train:    #
         #################
-        train_loss = train_epoch(net, step, optim, attack_method, i_epoch, writer=writer, lam=lam)
+        train_loss = train_epoch(net, step, optim, attack_method, i_epoch, writer=writer, lam=lam, scaler=scaler)
 
         #################
         #     val:    #
@@ -151,6 +184,14 @@ def train(net, step, optim, weight_scheduler, attack_method, start_epoch, end_ep
         if i_epoch % c.val_freq == 0:
             with torch.no_grad():
                 val_loss = train_epoch(net, step, optim, attack_method, i_epoch, mode='val', writer=writer, lam=lam)
+
+            if val_loss < best_val_loss:
+                best_val_loss = val_loss
+                epochs_without_improvement = 0
+                torch.save({'opt': optim.state_dict(), 'net': net.state_dict()},
+                           c.MODEL_PATH + f'{expinfo}_best.pt')
+            else:
+                epochs_without_improvement += 1
 
         info = [np.round(train_loss, 2), np.round(val_loss, 2), np.round(np.log10(optim.param_groups[0]['lr']), 2), attack_method]
 
@@ -161,6 +202,10 @@ def train(net, step, optim, weight_scheduler, attack_method, start_epoch, end_ep
                         'net': net.state_dict()}, c.MODEL_PATH + 'model_checkpoint_%.5i' % i_epoch + '.pt')
 
         weight_scheduler.step()
+
+        if epochs_without_improvement >= c.patience:
+            print(f'Early stopping after {epochs_without_improvement} epochs without validation improvement.')
+            break
 
     torch.save({'opt': optim.state_dict(),
                 'net': net.state_dict()}, f'final_state/{expinfo}.pt')
