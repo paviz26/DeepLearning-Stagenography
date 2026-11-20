@@ -1,0 +1,72 @@
+# FIIH robust training and benchmark configuration.
+# Paths may be absolute or relative to this project directory.
+data:
+  train_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_train_HR"
+  val_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_valid_HR"
+  test_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_test_HR_created"   # if unavailable, evaluation falls back to val_dir
+  crop_size: 128                       # must be divisible by 16; paper setting is 224
+  crops_per_image: 16
+  max_val_images: null                  # null = all
+  max_test_images: null                 # null = all
+
+paths:
+  output_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/Final_Project/fiih_ablation2/outputs"
+  checkpoint_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/Final_Project/fiih_ablation2/checkpoints"
+  benchmark_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/Final_Project/fiih_ablation2/benchmark"
+
+training:
+  epochs: 100
+  batch_size: 8                         # even: half cover, half secret
+  eval_batch_size: 4
+  learning_rate: 0.000141421
+  lr_step: 30
+  lr_gamma: 0.5
+  betas: [0.9, 0.999]
+  weight_decay: 0.0
+  precision: "bf32"                    # fp32 | fp16 | bf16 | tf32; bf32 is accepted as tf32 alias
+  device: "auto"                       # auto | cuda | cpu
+  workers: 4
+  seed: 42
+  blocks: 16
+  clamp: 2.0
+  sign: "minus"
+  loss_weights: [50.0, 50.0, 1.0, 1.0]
+  grad_clip: 10.0
+  log_every: 50
+  stego_psnr_cap: 50.0
+  init_checkpoint: ""                  # optional weights-only initial checkpoint
+  resume_checkpoint: ""                # optional full training checkpoint
+
+attacks:
+  warmup_epochs: 20
+  resize:
+    enabled: true
+    scale: [0.5, 1.0]
+  gaussian_blur:
+    enabled: true
+    sigma: [0.5, 2.0]
+  crop:
+    enabled: true
+    min_area: [0.70, 0.70]              # retained area; removes up to 30%
+  brightness:
+    enabled: true
+    delta: [-0.2, 0.2]
+  contrast:
+    enabled: true
+    factor: [0.7, 1.3]
+  saturation:
+    enabled: true
+    factor: [0.5, 1.5]
+  jpeg:
+    enabled: false
+    quality: [40, 90]
+
+evaluation:
+  batch_size: 8
+  suite:
+    resize: [0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    gaussian_blur: [0.5, 1.0, 1.5, 2.0]
+    crop: [0.70, 0.80, 0.90]            # retained area
+    brightness: [-0.2, -0.1, 0.1, 0.2]
+    contrast: [0.7, 0.85, 1.15, 1.3]
+    saturation: [0.5, 0.75, 1.25, 1.5]
