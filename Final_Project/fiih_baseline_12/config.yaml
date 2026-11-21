@@ -1,0 +1,452 @@
+# =============================================================================
+# FIIH baseline -- SINGLE SOURCE OF TRUTH FOR ALL CONFIGURATION
+# =============================================================================
+# Every runnable script loads this file at startup (through config.py).
+#
+#   python train.py                                    # uses all values below
+#   python train.py --config my_run.yaml               # use a different file
+#   FIIH_CONFIG=my_run.yaml python evaluate.py ...     # or set the environment variable
+#   python train.py --epochs 50                        # CLI flags still override YAML
+#
+# A config file may contain only the keys you want to change; missing keys fall
+# back to the defaults in this file. Values that are null must be supplied on
+# the command line (e.g. dataset folders) or in your own YAML file.
+# =============================================================================
+
+config_version: 1
+
+# -----------------------------------------------------------------------------
+# Paths. Relative paths are resolved from the current working directory.
+# Set the null ones here or pass them on the CLI (--train-dir, --ckpt, ...).
+# -----------------------------------------------------------------------------
+paths:
+  train_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_train_HR"
+  val_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_valid_HR"
+  test_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_test_HR_created"
+  checkpoint: "checkpoint"                 # evaluate.py / demo.py
+  init_checkpoint: null            # train.py --init (weights only, new stage)
+  resume_checkpoint: null          # train.py --resume (full state)
+  cover_image: null                # demo.py
+  secret_image: null               # demo.py
+
+  output_dir: "runs/exp"             # train.py --out
+  log_file: "log.csv"                # inside output_dir
+  results_file: "results.csv"        # evaluate.py --out
+  sample_dir: "samples"              # inside output_dir
+  plot_dir: "plots"                  # inside output_dir
+  result_plot_dir: "result_plots"    # charts written next to results.csv / log.csv
+  eval_panel_dir: "eval_panels"      # evaluate.py --viz-dir ('' disables)
+  demo_dir: "demo_out"               # demo.py --out
+
+  filenames:
+    best_checkpoint: best.pt
+    last_checkpoint: last.pt
+    periodic_checkpoint: "ckpt_epoch{epoch:03d}.pt"
+    train_sample: "epoch{epoch:03d}.png"
+    eval_panel: "{name}_{strength}.png"
+    demo_stego_float: stego_float32.npy
+    demo_stego_uint8: stego_uint8.png
+    demo_recovered_float: recovered_from_float.png
+    demo_recovered_uint8: recovered_from_uint8.png
+    demo_panel: panel.png
+
+# -----------------------------------------------------------------------------
+# Runtime / hardware / reproducibility
+# -----------------------------------------------------------------------------
+runtime:
+  device: "auto"                   # auto | cuda | cpu
+  device_choices: [auto, cuda, cpu]
+  seed: 0
+  seed_numpy: true
+  seed_cuda: true
+  deterministic: false             # true = slower but fully reproducible
+  num_workers: 4
+  pin_memory: "auto"               # auto | true | false (auto = CUDA only)
+  mixed_precision:
+    enabled: false
+    dtype: "bfloat16"              # bfloat16 | float16
+    dtype_choices: [bfloat16, float16]
+    cuda_only: true
+
+# -----------------------------------------------------------------------------
+# Dataset and augmentation
+# -----------------------------------------------------------------------------
+data:
+  extensions: [png, jpg, jpeg, bmp, webp]
+  crop_size: 128                   # paper uses 224; multiple of 16 for JPEG
+  crops_per_image: 16
+  val_crops_per_image: 1
+  val_seed: 0
+  max_images: 0                    # 0 = all images
+  resize_mode: "bicubic"
+  normalization_scale: 255.0
+  pairing_offset: 1                # secret for image i is image (i + offset)
+  augmentation:
+    horizontal_flip: true
+    horizontal_flip_prob: 0.5
+    vertical_flip: false
+    vertical_flip_prob: 0.5
+
+# -----------------------------------------------------------------------------
+# Model architecture
+# -----------------------------------------------------------------------------
+model:
+  blocks: 16                       # number of invertible blocks
+  channels_per_half: 6             # 6+6 split of the 12 DWT subbands
+  clamp: 2.0                       # log-scale bound: e^-clamp .. e^+clamp
+  sign: "minus"                    # minus = FIIH, plus = FIIH+
+  sign_choices: [minus, plus]
+  attention: "none"                # none | cbam | triplet
+  attention_choices: [none, cbam, triplet]
+  swin: false
+  enhance: false
+  enhance_only: false              # train only the enhancers (needs enhance: true)
+
+  dense:
+    growth_channels: 32
+    num_convs: 5                   # c1 .. c5; the last one outputs c_out
+    kernel_size: 3
+    stride: 1
+    padding: 1
+    activation: "leaky_relu"
+    negative_slope: 0.2
+    init:
+      scheme: "kaiming_normal"     # kaiming_normal | kaiming_uniform
+      a: 0
+      mode: "fan_in"
+      gain: 0.1                    # weights of c1..c4 are scaled by this
+      zero_init_last: true         # zero c5 -> every coupling starts as identity
+
+  attention_modules:
+    cbam:
+      reduction: 8
+      min_hidden: 4
+      kernel_size: 7
+    triplet:
+      kernel_size: 7
+      num_branches: 3
+
+  swin:
+    heads: 4
+    window_size: 8
+    mlp_ratio: 2.0
+    shift_divisor: 2               # shift = window_size // shift_divisor
+    padding_mode: "reflect"
+
+  enhancer:
+    channels: 3
+    width: 32
+    depth: 4
+    kernel_size: 3
+    negative_slope: 0.2
+    zero_init_last: true
+
+  gate_init: 0.0                   # Gated modules start as the identity
+
+  fill:                            # receiver-side 9-field pixel filling
+    kernel_size: 3
+    iterations: 1
+    clamp_max: 1.0
+    min_denominator: 1.0
+
+# -----------------------------------------------------------------------------
+# Transmission distortions / attacks
+# -----------------------------------------------------------------------------
+attacks:
+  gaussian:
+    sigmas: [10, 20, 30]           # std on the 0-255 scale
+    scale: 255.0
+
+  dropout:
+    ratio_range: [0.1, 0.9]        # random ratio sampled uniformly in this range
+
+  jpeg:
+    qualities: [20, 40, 80]
+    mode: "sim"                    # sim (differentiable) | real (libjpeg)
+    modes: {simulated: sim, real: real}
+    chroma_subsample: true         # 4:2:0
+    round_mode: "ste"              # ste | soft
+    image_scale: 255.0
+    dct_size: 8                    # 8x8 DCT blocks
+    block_alignment: 16            # crop size must be a multiple of this
+    quantization:
+      quality_switch: 50
+      scale_high: 5000.0
+      scale_low_base: 200.0
+      scale_low_factor: 2.0
+      offset: 50.0
+      divisor: 100.0
+      min_value: 1
+      max_value: 255
+      luma:   [16, 11, 10, 16, 24, 40, 51, 61,
+               12, 12, 14, 19, 26, 58, 60, 55,
+               14, 13, 16, 24, 40, 57, 69, 56,
+               14, 17, 22, 29, 51, 87, 80, 62,
+               18, 22, 37, 56, 68, 109, 103, 77,
+               24, 35, 55, 64, 81, 104, 113, 92,
+               49, 64, 78, 87, 103, 121, 120, 101,
+               72, 92, 95, 98, 112, 100, 103, 99]
+      chroma: [17, 18, 24, 47, 99, 99, 99, 99,
+               18, 21, 26, 66, 99, 99, 99, 99,
+               24, 26, 56, 99, 99, 99, 99, 99,
+               47, 66, 99, 99, 99, 99, 99, 99,
+               99, 99, 99, 99, 99, 99, 99, 99,
+               99, 99, 99, 99, 99, 99, 99, 99,
+               99, 99, 99, 99, 99, 99, 99, 99,
+               99, 99, 99, 99, 99, 99, 99, 99]
+    ycbcr:
+      rgb_to_y:   [0.299, 0.587, 0.114]
+      rgb_to_cb:  [-0.168736, -0.331264, 0.5]
+      rgb_to_cr:  [0.5, -0.418688, -0.081312]
+      ycbcr_to_r: [1.0, 0.0, 1.402]
+      ycbcr_to_g: [1.0, -0.344136, -0.714136]
+      ycbcr_to_b: [1.0, 1.772, 0.0]
+      chroma_center: 128.0
+
+  mixed:
+    types: [gaussian, dropout, jpeg]   # one is sampled per training batch
+
+  validation:                      # fixed strengths used for validation samples
+    "none":    ["none", null]
+    gaussian:  [gaussian, 20]
+    dropout:   [dropout, 0.5]
+    jpeg:      [jpeg, 40]
+    mixed:     [jpeg, 40]
+
+# -----------------------------------------------------------------------------
+# Training
+# -----------------------------------------------------------------------------
+training:
+  attack: "none"                   # none | gaussian | dropout | jpeg | mixed
+  attack_choices: [none, gaussian, dropout, jpeg, mixed]
+  jpeg_attacks: [jpeg, mixed]      # attacks that use the simulated -> real JPEG switch
+  epochs: 130
+  batch_size: 4                    # half covers, half secrets
+  loss_weights: [50.0, 50.0, 1.0, 1.0]  # mse_cs, ssim_cs, mse_sr, ssim_sr
+
+  optimizer:
+    name: "adam"                   # adam | adamw | sgd (used to pick the kwargs below)
+    class_name: Adam               # torch.optim class
+    learning_rate: 1.0e-4
+    betas: [0.9, 0.999]
+    eps: 1.0e-8
+    weight_decay: 0.0
+
+  scheduler:
+    name: "step"
+    class_name: StepLR             # torch.optim.lr_scheduler class
+    step_size: 30
+    gamma: 0.5
+
+  sqrt_lr:
+    enabled: false
+    base_batch_size: 8             # lr above was tuned for this batch size
+
+  warmup:
+    epochs: 0                      # ramp hiding weights from start_factor to 1
+    start_factor: 0.02
+    ramp_factor: 0.98
+
+  gradient_clip: 10.0              # 0 = off
+  max_loss: 1000.0                 # skip batches above this (or NaN/Inf)
+
+  validation:
+    every_n_epochs: 1
+    batch_size: 8
+    drop_last: true
+    samples: 4                     # rows in the saved 5-panel sample image
+    jpeg_switch_epoch: 80          # simulated -> real JPEG (0 = real from the start)
+    stego_psnr_cap: 40.0           # cap for best-model selection
+
+  early_stopping:
+    enabled: true
+    patience: 8                    # validations without improvement (0 = off)
+    switch_jpeg_to_real_on_plateau: true
+
+  checkpointing:
+    save_every_epochs: 10          # periodic ckpt_epochNNN.pt (0 = off)
+    save_every_steps: 500          # mid-epoch last.pt (0 = off)
+
+  logging:
+    every_n_steps: 50
+    psnr_format: ".2f"
+    ssim_format: ".4f"
+    columns: [epoch, loss,
+              val_psnr_stego_clean, val_psnr_rec_clean,
+              val_psnr_stego_att, val_psnr_rec_att,
+              val_ssim_stego, val_ssim_rec,
+              train_total, val_total, train_hiding, train_revealing,
+              val_hiding, val_revealing]
+
+# -----------------------------------------------------------------------------
+# Evaluation
+# -----------------------------------------------------------------------------
+evaluation:
+  grid:
+    clean: true
+    clean_uint8: true
+    gaussian_sigmas: [10, 20, 30]
+    dropout_ratios: [0.1, 0.3, 0.5, 0.7, 0.9]
+    jpeg_qualities: [20, 40, 80]
+    jpeg_mode: "real"
+  batch_size: 8
+  fill_iterations: 1
+  panel_count: 4
+  panel_seed: 0
+  run_seed: 0
+  columns: [attack, strength, psnr_cover_stego, ssim_cover_stego,
+            psnr_secret_recovered, ssim_secret_recovered]
+
+demo:
+  panel_count: 1
+  quantize_uint8: true
+
+# -----------------------------------------------------------------------------
+# Metrics
+# -----------------------------------------------------------------------------
+metrics:
+  psnr:
+    eps: 1.0e-10
+    clamp_min: 0.0
+    clamp_max: 1.0
+  ssim:
+    window_size: 11
+    sigma: 1.5
+    k1: 0.01
+    k2: 0.03
+    reduce: true
+  perfect_score_threshold: 90.0    # above this counts as "lossless" in charts
+
+# -----------------------------------------------------------------------------
+# Visualisation / plots
+# -----------------------------------------------------------------------------
+visualization:
+  residual_gain: 20
+  panel:
+    columns: [Cover, Secret, Stego, Recovered, Residual]
+    rows: 4
+    padding: 4
+    title_height: 18
+    background: [24, 28, 26]
+    title_color: [235, 235, 235]
+    tag_height: 13
+    tag_offset: 12
+    tag_padding: 6
+    tag_x: 3
+    tag_background: [0, 0, 0]
+    tag_color: [255, 255, 255]
+    psnr_format: ".1f"
+  plots:
+    dpi: 150
+    line_figsize: [10, 5.2]
+    bar_min_figsize: [9, 5.2]
+    bar_width_per_label: 0.8
+    bar_padding: 3
+    bar_label_padding: 3
+    grid_alpha: 0.3
+    legend_location: "best"
+    ssim_legend_location: "lower right"
+    epoch_offset: 1
+    outlier_multiplier: 8.0
+    outlier_cap_multiplier: 1.25
+    outlier_ylim_multiplier: 1.05
+    cap_ylim_multiplier: 1.08
+    xtick_rotation: 30
+    fontsize: 8
+    colors:
+      blue: "#1f77b4"
+      orange: "#ff7f0e"
+      green: "#2ca02c"
+      red: "#d62728"
+    filenames:
+      total_loss: total_loss.png
+      component_losses: component_losses.png
+      val_psnr: val_psnr.png
+      val_ssim: val_ssim.png
+      attack_psnr: attack_psnr.png
+      attack_ssim: attack_ssim.png
+
+# -----------------------------------------------------------------------------
+# Model profiling (profile_models.py)
+# -----------------------------------------------------------------------------
+profiling:
+  blocks: 12                       # kept at 12 to match the report's A0 table
+  size: 128
+  batch_size: 1
+  million: 1.0e+6
+  billion: 1.0e+9
+  backward_multiplier: 3           # fwd+bwd ~= 3x fwd
+  variants:
+    - {name: "A0 baseline", attn: "none", swin: false, enhance: false}
+    - {name: "A1 CBAM", attn: "cbam", swin: false, enhance: false}
+    - {name: "A10 Triplet", attn: "triplet", swin: false, enhance: false}
+    - {name: "B1 Swin", attn: "none", swin: true, enhance: false}
+    - {name: "D1 PRIS enhance", attn: "none", swin: false, enhance: true}
+
+# -----------------------------------------------------------------------------
+# CPU sanity tests (test_fiih.py)
+# -----------------------------------------------------------------------------
+tests:
+  seed: 0
+  smooth_images:
+    batch: 4
+    size: 64
+    low_res: 8
+    mode: "bilinear"
+    align_corners: false
+  randomise_scale: 0.05
+  randomise_scale_small: 0.02
+  randomise_scale_plus: 0.02
+  gate_value: 0.5
+  wavelet:
+    batch: 2
+    channels: 3
+    size: 32
+    tolerance: 1.0e-6
+  inverse:
+    blocks_double: 6
+    blocks_float32: 16
+    blocks_plus: 4
+    size: 32
+    pipeline_size: 64
+    nonzero_threshold: 1.0e-3
+    tolerance_double: 1.0e-8
+    tolerance_float32: 1.0e-3
+    tolerance_plus: 1.0e-4
+  field_fill:
+    size: 16
+    value: 0.5
+    noise: 0.1
+    tolerance: 1.0e-6
+  jpeg:
+    size: 64
+    noise: 0.03
+    min_sim_real_psnr: 28.0
+    gradient_quality: 40
+  metrics:
+    size: 64
+    noise: 0.2
+    max_ssim_error: 1.0e-5
+    min_perfect_psnr: 90.0
+    max_corrupted_ssim: 0.9
+  smoke:
+    blocks: 4
+    batch: 4
+    size: 64
+    learning_rate: 2.0e-3
+    steps: 60
+    gradient_clip: 10.0
+    loss_ratio: 0.8
+  variants:
+    blocks: 3
+    blocks_padding: 2
+    size: 32
+    padding_size: 48
+    tolerance: 1.0e-8
+    baseline_tolerance: 1.0e-6
+    train_blocks: 2
+    train_steps: 25
+    attacks:
+      - [gaussian, 20]
+      - [dropout, 0.5]
+      - [jpeg, 40]

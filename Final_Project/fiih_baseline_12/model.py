@@ -8,7 +8,7 @@ Only the SECRET image goes through the invertible network (the cover is not an i
 
 so the receiver needs the cover image (the paper assumes a shared cover database).
 
-Invertible block (paper eqs. 9-10, HiNet-style coupling), phi/rho/theta are dense blocks:
+Invertible block (paper eqs. 9-10, HiNet-style coupling):
     u1' = u1 + phi(u2)
     u2' = u2 * exp(sigma(rho(u1'))) + theta(u1')
 Exact inverse:
@@ -17,7 +17,7 @@ Exact inverse:
 NOTE: the paper's printed eqs. 11-12 write phi(u2^{i+1}) and theta(u1^i), which is a typo; those
 would not invert eqs. 9-10. The correct inverse above is what is implemented and tested.
 
-Endsem additions (all off by default, see modules.py):
+Endsem additions (all off by default, configured in config.yaml):
     attn   = "cbam" (A1) | "triplet" (A10)  attention on the dense features inside phi/rho/theta
     swin   = True (B1)                       Swin transformer pair inside phi/rho/theta
     enhance= True (D1)                       PRIS pre-/post-enhancement on the receiver side
@@ -26,65 +26,90 @@ Endsem additions (all off by default, see modules.py):
 import torch
 import torch.nn as nn
 
+from config import get_config
 from distortions import field_fill
 from modules import ATTENTIONS, Enhancer, Gated, SwinBlock
 from wavelet import dwt, iwt
 
 
 class DenseBlock(nn.Module):
-    """5-conv dense block (as in HiNet / SteganoGAN). Last conv is zero-initialised so every
-    coupling block starts as the identity.
+    """Dense coupling subnet (5 convs by default, as in HiNet / SteganoGAN). Last conv is
+    zero-initialised so every coupling block starts as the identity.
 
     Optional add-ons (gated, identity at start):
-      swin: Swin pair on the 4th dense feature map (gc channels)
+      swin: Swin pair on the last dense feature map (gc channels)
       attn: attention on the concatenated features right before the last conv
+    All widths, kernel sizes, activations and init settings come from config.yaml.
     """
 
-    def __init__(self, c_in: int, c_out: int, gc: int = 32, attn: str = "none", swin: bool = False,
-                 swin_heads: int = 4, swin_window: int = 8):
+    def __init__(self, c_in: int, c_out: int, gc=None, attn=None, swin=None,
+                 swin_heads=None, swin_window=None):
         super().__init__()
-        self.c1 = nn.Conv2d(c_in, gc, 3, 1, 1)
-        self.c2 = nn.Conv2d(c_in + gc, gc, 3, 1, 1)
-        self.c3 = nn.Conv2d(c_in + 2 * gc, gc, 3, 1, 1)
-        self.c4 = nn.Conv2d(c_in + 3 * gc, gc, 3, 1, 1)
-        self.c5 = nn.Conv2d(c_in + 4 * gc, c_out, 3, 1, 1)
-        self.act = nn.LeakyReLU(0.2)
-        for m in (self.c1, self.c2, self.c3, self.c4):
-            nn.init.kaiming_normal_(m.weight, a=0, mode="fan_in")
-            m.weight.data *= 0.1
+        cfg = get_config().model
+        d = cfg.dense
+        gc = d.growth_channels if gc is None else gc
+        attn = cfg.attention if attn is None else attn
+        swin = cfg.swin if swin is None else swin
+        n = d.num_convs
+        k, s, p = d.kernel_size, d.stride, d.padding
+
+        for i in range(n - 1):
+            setattr(self, f"c{i + 1}", nn.Conv2d(c_in + i * gc, gc, k, s, p))
+        setattr(self, f"c{n}", nn.Conv2d(c_in + (n - 1) * gc, c_out, k, s, p))
+
+        slope = d.negative_slope
+        self.act = nn.LeakyReLU(slope) if d.activation == "leaky_relu" else nn.ReLU(inplace=True)
+        init = d.init
+        for i in range(1, n):
+            m = getattr(self, f"c{i}")
+            if init.scheme == "kaiming_uniform":
+                nn.init.kaiming_uniform_(m.weight, a=init.a, mode=init.mode)
+            else:
+                nn.init.kaiming_normal_(m.weight, a=init.a, mode=init.mode)
+            m.weight.data *= init.gain
             nn.init.zeros_(m.bias)
-        nn.init.zeros_(self.c5.weight)
-        nn.init.zeros_(self.c5.bias)
-        self.swin = Gated(SwinBlock(gc, swin_heads, swin_window)) if swin else None
-        self.attn = Gated(ATTENTIONS[attn](c_in + 4 * gc)) if attn != "none" else None
+        last = getattr(self, f"c{n}")
+        if init.zero_init_last:
+            nn.init.zeros_(last.weight)
+            nn.init.zeros_(last.bias)
+
+        self.n_convs = n
+        heads = cfg.swin.heads if swin_heads is None else swin_heads
+        ws = cfg.swin.window_size if swin_window is None else swin_window
+        self.swin = Gated(SwinBlock(gc, heads, ws)) if swin else None
+        self.attn = Gated(ATTENTIONS[attn](c_in + (n - 1) * gc)) if attn != "none" else None
 
     def forward(self, x):
-        x1 = self.act(self.c1(x))
-        x2 = self.act(self.c2(torch.cat([x, x1], 1)))
-        x3 = self.act(self.c3(torch.cat([x, x1, x2], 1)))
-        x4 = self.act(self.c4(torch.cat([x, x1, x2, x3], 1)))
+        feats = [x]
+        for i in range(1, self.n_convs):
+            feats.append(self.act(getattr(self, f"c{i}")(torch.cat(feats, 1))))
         if self.swin is not None:
-            x4 = self.swin(x4)
-        f = torch.cat([x, x1, x2, x3, x4], 1)
+            feats[-1] = self.swin(feats[-1])
+        f = torch.cat(feats, 1)
         if self.attn is not None:
             f = self.attn(f)
-        return self.c5(f)
+        return getattr(self, f"c{self.n_convs}")(f)
 
 
 class InvBlock(nn.Module):
-    def __init__(self, c1: int = 6, c2: int = 6, clamp: float = 2.0, bf16: bool = False, **sub):
+    def __init__(self, c1=None, c2=None, clamp=None, bf16=None, **sub):
         super().__init__()
+        cfg = get_config().model
+        half = cfg.channels_per_half
+        c1 = half if c1 is None else c1
+        c2 = half if c2 is None else c2
         self.phi = DenseBlock(c2, c1, **sub)
         self.rho = DenseBlock(c1, c2, **sub)
         self.theta = DenseBlock(c1, c2, **sub)
-        self.clamp = clamp
-        self.bf16 = bf16
+        self.clamp = cfg.clamp if clamp is None else clamp
+        self.bf16 = get_config().runtime.mixed_precision.enabled if bf16 is None else bf16
 
     def _sub(self, net, x):
         """Run a subnet, in bf16 if asked; the result is returned in fp32 so the coupling
         arithmetic (add, multiply, exp, divide) stays exact enough to invert."""
+        mp = get_config().runtime.mixed_precision
         if self.bf16 and x.is_cuda:
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.autocast("cuda", dtype=getattr(torch, mp.dtype)):
                 return net(x).float()
         return net(x)
 
@@ -103,21 +128,33 @@ class InvBlock(nn.Module):
 
 
 class FIIH(nn.Module):
-    def __init__(self, n_blocks: int = 16, clamp: float = 2.0, sign: str = "minus", attn: str = "none",
-                 swin: bool = False, enhance: bool = False, bf16: bool = False):
+    def __init__(self, n_blocks=None, clamp=None, sign=None, attn=None,
+                 swin=None, enhance=None, bf16=None):
         super().__init__()
+        cfg = get_config().model
+        n_blocks = cfg.blocks if n_blocks is None else n_blocks
+        clamp = cfg.clamp if clamp is None else clamp
+        sign = cfg.sign if sign is None else sign
+        attn = cfg.attention if attn is None else attn
+        swin = cfg.swin if swin is None else swin
+        enhance = cfg.enhance if enhance is None else enhance
+        bf16 = get_config().runtime.mixed_precision.enabled if bf16 is None else bf16
         assert sign in ("minus", "plus")
         assert attn == "none" or attn in ATTENTIONS, f"unknown attention {attn}"
         self.sign = sign  # "minus": stego = cover - S_e (FIIH); "plus": cover + S_e (FIIH+)
-        self.blocks = nn.ModuleList([InvBlock(6, 6, clamp, bf16, attn=attn, swin=swin) for _ in range(n_blocks)])
+        self.blocks = nn.ModuleList([
+            InvBlock(c1=cfg.channels_per_half, c2=cfg.channels_per_half, clamp=clamp, bf16=bf16,
+                     attn=attn, swin=swin) for _ in range(n_blocks)
+        ])
         # D1 (PRIS): receiver-side enhancers, outside the invertible core
-        self.pre = Enhancer(3) if enhance else None
-        self.post = Enhancer(3) if enhance else None
+        self.pre = Enhancer() if enhance else None
+        self.post = Enhancer() if enhance else None
 
     # ---- sender ----
     def hide(self, secret: torch.Tensor) -> torch.Tensor:
         z = dwt(secret)
-        u1, u2 = z[:, :6], z[:, 6:]
+        half = get_config().model.channels_per_half
+        u1, u2 = z[:, :half], z[:, half:]
         for blk in self.blocks:
             u1, u2 = blk(u1, u2)
         return iwt(torch.cat([u1, u2], 1))
@@ -129,18 +166,21 @@ class FIIH(nn.Module):
     def residual(self, cover, stego):
         return cover - stego if self.sign == "minus" else stego - cover
 
-    def receive_residual(self, cover, received, mask=None, fill_iters: int = 1):
+    def receive_residual(self, cover, received, mask=None, fill_iters=None):
         """S_e as the receiver sees it. After dropout, dropped positions are filled from the
-        average of their kept 3x3 neighbours (paper's 9-field pixel filling)."""
+        average of their kept neighbours (paper's 9-field pixel filling)."""
+        cfg = get_config().model.fill
+        fill_iters = cfg.iterations if fill_iters is None else fill_iters
         resid = self.residual(cover, received)
         if mask is not None:
-            resid = field_fill(resid * mask, mask, k=3, iters=fill_iters)
+            resid = field_fill(resid * mask, mask, k=cfg.kernel_size, iters=fill_iters)
         return resid
 
     def reveal_core(self, s_e: torch.Tensor) -> torch.Tensor:
         """The exact inverse of hide (no enhancers)."""
         z = dwt(s_e)
-        u1, u2 = z[:, :6], z[:, 6:]
+        half = get_config().model.channels_per_half
+        u1, u2 = z[:, :half], z[:, half:]
         for blk in reversed(self.blocks):
             u1, u2 = blk.inverse(u1, u2)
         return iwt(torch.cat([u1, u2], 1))
@@ -163,7 +203,9 @@ class FIIH(nn.Module):
 
 
 def build_model(a: dict) -> FIIH:
-    """Build FIIH from a checkpoint's saved args (older checkpoints lack the new keys)."""
-    return FIIH(a.get("blocks", 16), clamp=a.get("clamp", 2.0), sign=a.get("sign", "minus"),
-                attn=a.get("attn", "none"), swin=a.get("swin", False), enhance=a.get("enhance", False),
-                bf16=a.get("bf16", False))
+    """Build FIIH from checkpoint args; missing (old) keys fall back to config.yaml."""
+    cfg = get_config().model
+    return FIIH(a.get("blocks", cfg.blocks), clamp=a.get("clamp", cfg.clamp),
+                sign=a.get("sign", cfg.sign), attn=a.get("attn", cfg.attention),
+                swin=a.get("swin", cfg.swin), enhance=a.get("enhance", cfg.enhance),
+                bf16=a.get("bf16", get_config().runtime.mixed_precision.enabled))

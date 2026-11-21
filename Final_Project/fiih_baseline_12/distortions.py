@@ -2,20 +2,47 @@
 pixel filling at the receiver) and JPEG compression.
 
 Images are float tensors in [0, 1], shape (B, 3, H, W).
+Every parameter (sigmas, dropout range, JPEG tables/mode, rounding mode, filling)
+is read from config.yaml.
 """
 import math
+import random
 
 import torch
 import torch.nn.functional as F
 
-GAUSS_SIGMAS = (10, 20, 30)   # std on the 0-255 scale (matches the ~28 dB PSNR in paper Table II)
-JPEG_QFS = (20, 40, 80)
-DROP_RANGE = (0.1, 0.9)
+from config import get_config
+
+
+def __getattr__(name):
+    """Compatibility aliases for older code, resolved from the active config on access."""
+    cfg = get_config().attacks
+    if name == "GAUSS_SIGMAS":
+        return tuple(cfg.gaussian.sigmas)
+    if name == "JPEG_QFS":
+        return tuple(cfg.jpeg.qualities)
+    if name == "DROP_RANGE":
+        return tuple(cfg.dropout.ratio_range)
+    raise AttributeError(name)
+
+
+def sample_attack_strength(name):
+    """Sample a strength for one attack from the ranges in config.yaml."""
+    cfg = get_config().attacks
+    if name == "gaussian":
+        return random.choice(list(cfg.gaussian.sigmas))
+    if name == "dropout":
+        return random.uniform(*cfg.dropout.ratio_range)
+    if name == "jpeg":
+        return random.choice(list(cfg.jpeg.qualities))
+    return None
 
 
 # ---------------------------------------------------------------- Gaussian / dropout
-def gaussian_noise(x, sigma255):
-    return x + torch.randn_like(x) * (sigma255 / 255.0)
+def gaussian_noise(x, sigma255=None):
+    cfg = get_config().attacks.gaussian
+    sigma255 = cfg.sigmas[1] if sigma255 is None else sigma255
+    return x + torch.randn_like(x) * (sigma255 / cfg.scale)
 
 
 def random_dropout(x, ratio):
@@ -30,107 +57,107 @@ def infer_mask(received):
     return (received.abs().sum(1, keepdim=True) > 0).to(received.dtype)
 
 
-def field_fill(resid, mask, k=3, iters=1):
+def field_fill(resid, mask, k=None, iters=None):
     """k x k field pixel filling (paper uses 9 fields = 3x3): each dropped position becomes
     sum(kept neighbours) / count(kept neighbours). Positions with no kept neighbour stay 0
     unless iters > 1 (then filled values count as known)."""
+    cfg = get_config().model.fill
+    k = cfg.kernel_size if k is None else k
+    iters = cfg.iterations if iters is None else iters
     s = resid * mask
     m = mask
     for _ in range(iters):
         ssum = F.avg_pool2d(s, k, 1, k // 2) * (k * k)
         msum = F.avg_pool2d(m, k, 1, k // 2) * (k * k)
-        fill = ssum / msum.clamp(min=1.0)
+        fill = ssum / msum.clamp(min=cfg.min_denominator)
         s = s + (1 - m) * fill
-        m = torch.clamp(m + (1 - m) * (msum > 0).to(m.dtype), max=1.0)
+        m = torch.clamp(m + (1 - m) * (msum > 0).to(m.dtype), max=cfg.clamp_max)
     return s
 
 
 # ---------------------------------------------------------------- JPEG
-_LUMA = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55,
-         14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
-         18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92,
-         49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99]
-_CHROMA = [17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99,
-           24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99] + [99] * 32
-
-
+# Quantisation tables are configured in config.yaml so they can be swapped without code edits.
 def _qtable(base, q, device, dtype):
-    t = torch.tensor(base, dtype=dtype, device=device).view(8, 8)
-    s = 5000.0 / q if q < 50 else 200.0 - 2.0 * q
-    return torch.floor((t * s + 50.0) / 100.0).clamp(1, 255)
+    c = get_config().attacks.jpeg.quantization
+    n = get_config().attacks.jpeg.dct_size
+    t = torch.tensor(base, dtype=dtype, device=device).view(n, n)
+    scale = c.scale_high / q if q < c.quality_switch else c.scale_low_base - c.scale_low_factor * q
+    return torch.floor((t * scale + c.offset) / c.divisor).clamp(c.min_value, c.max_value)
 
 
 def _dct_mat(device, dtype):
-    n = torch.arange(8, dtype=dtype, device=device)
-    d = torch.cos((2 * n.view(1, -1) + 1) * n.view(-1, 1) * math.pi / 16) * math.sqrt(2.0 / 8.0)
+    n = torch.arange(get_config().attacks.jpeg.dct_size, dtype=dtype, device=device)
+    size = n.numel()
+    d = torch.cos((2 * n.view(1, -1) + 1) * n.view(-1, 1) * math.pi / (2 * size)) * math.sqrt(2.0 / size)
     d[0] = d[0] / math.sqrt(2.0)
     return d
 
 
-ROUND_MODE = "ste"  # "ste" (default) or "soft"
-
-
 def _soft_round(x):
-    """Rounding inside the simulated JPEG.
-    "ste":  forward = exact round, backward = identity (straight-through). Gives a useful gradient
-            even when the hidden signal is far smaller than a quantisation step.
-    "soft": r + (x-r)^3 (Shin & Song 2017). Its gradient is ~0 whenever x is near an integer,
-            i.e. exactly for small hidden signals, so the network is never pushed to hide more and
-            can collapse to an empty residual."""
+    """Rounding inside the simulated JPEG. "ste" (default) or "soft" (both in config.yaml)."""
     r = torch.round(x)
-    if ROUND_MODE == "soft":
+    if get_config().attacks.jpeg.round_mode == "soft":
         return r + (x - r) ** 3
     return x + (r - x).detach()
 
 
 def _codec(ch, table, d):
+    center = get_config().attacks.jpeg.ycbcr.chroma_center
     b, _, h, w = ch.shape
-    blk = (ch - 128.0).reshape(b, h // 8, 8, w // 8, 8).permute(0, 1, 3, 2, 4)
+    n = get_config().attacks.jpeg.dct_size
+    blk = (ch - center).reshape(b, h // n, n, w // n, n).permute(0, 1, 3, 2, 4)
     coef = d @ blk @ d.T
     coef = _soft_round(coef / table) * table
     rec = d.T @ coef @ d
-    return rec.permute(0, 1, 3, 2, 4).reshape(b, 1, h, w) + 128.0
+    return rec.permute(0, 1, 3, 2, 4).reshape(b, 1, h, w) + center
 
 
-def diff_jpeg(x, quality, chroma_subsample=True):
+def diff_jpeg(x, quality, chroma_subsample=None):
     """Differentiable JPEG simulation: YCbCr, optional 4:2:0, 8x8 DCT, standard quant tables
     scaled by quality, soft rounding. Used for the 'simulated JPEG' training stage."""
-    assert x.shape[-1] % 16 == 0 and x.shape[-2] % 16 == 0
+    cfg = get_config().attacks.jpeg
+    assert x.shape[-1] % cfg.block_alignment == 0 and x.shape[-2] % cfg.block_alignment == 0
     dev, dt = x.device, x.dtype
     d = _dct_mat(dev, dt)
-    xs = x * 255.0
+    xs = x * cfg.image_scale
     r, g, b = xs[:, 0:1], xs[:, 1:2], xs[:, 2:3]
-    y = 0.299 * r + 0.587 * g + 0.114 * b
-    cb = -0.168736 * r - 0.331264 * g + 0.5 * b + 128.0
-    cr = 0.5 * r - 0.418688 * g - 0.081312 * b + 128.0
-    if chroma_subsample:
+    yc = cfg.ycbcr
+    y = yc.rgb_to_y[0] * r + yc.rgb_to_y[1] * g + yc.rgb_to_y[2] * b
+    cb = yc.rgb_to_cb[0] * r + yc.rgb_to_cb[1] * g + yc.rgb_to_cb[2] * b + yc.chroma_center
+    cr = yc.rgb_to_cr[0] * r + yc.rgb_to_cr[1] * g + yc.rgb_to_cr[2] * b + yc.chroma_center
+    subsample = cfg.chroma_subsample if chroma_subsample is None else chroma_subsample
+    if subsample:
         cb, cr = F.avg_pool2d(cb, 2), F.avg_pool2d(cr, 2)
     q = int(quality)
-    y = _codec(y, _qtable(_LUMA, q, dev, dt), d)
-    qc = _qtable(_CHROMA, q, dev, dt)
-    cb, cr = _codec(cb, qc, d), _codec(cr, qc, d)
-    if chroma_subsample:
+    qc = cfg.quantization
+    y = _codec(y, _qtable(qc.luma, q, dev, dt), d)
+    table_c = _qtable(qc.chroma, q, dev, dt)
+    cb, cr = _codec(cb, table_c, d), _codec(cr, table_c, d)
+    if subsample:
         cb = F.interpolate(cb, scale_factor=2, mode="nearest")
         cr = F.interpolate(cr, scale_factor=2, mode="nearest")
-    r = y + 1.402 * (cr - 128.0)
-    g = y - 0.344136 * (cb - 128.0) - 0.714136 * (cr - 128.0)
-    b = y + 1.772 * (cb - 128.0)
-    return (torch.cat([r, g, b], 1) / 255.0).clamp(0, 1)
+    r = y + yc.ycbcr_to_r[1] * (cr - yc.chroma_center) + yc.ycbcr_to_r[2] * (cb - yc.chroma_center)
+    g = y + yc.ycbcr_to_g[1] * (cb - yc.chroma_center) + yc.ycbcr_to_g[2] * (cr - yc.chroma_center)
+    b = y + yc.ycbcr_to_b[1] * (cb - yc.chroma_center)
+    return (torch.cat([r, g, b], 1) / cfg.image_scale).clamp(0, 1)
 
 
 def real_jpeg(x, quality):
     """Actual libjpeg compression (forward) with a straight-through gradient. The stego is
     rounded to 8 bit first, exactly as it would be when saved before upload."""
     from torchvision.io import decode_jpeg, encode_jpeg
-    u8 = (x.detach().clamp(0, 1) * 255.0).round().to(torch.uint8).cpu()
+    scale = get_config().attacks.jpeg.image_scale
+    u8 = (x.detach().clamp(0, 1) * scale).round().to(torch.uint8).cpu()
     out = [decode_jpeg(encode_jpeg(img, quality=int(quality))) for img in u8]
-    y = torch.stack(out).to(x.dtype).div(255.0).to(x.device)
+    y = torch.stack(out).to(x.dtype).div(scale).to(x.device)
     return x + (y - x).detach()
 
 
 # ---------------------------------------------------------------- dispatcher
-def transmit(stego, attack, strength=None, jpeg_mode="sim"):
+def transmit(stego, attack, strength=None, jpeg_mode=None):
     """Returns (received_image, mask). mask is only set for dropout."""
+    cfg = get_config().attacks
+    jpeg_mode = cfg.jpeg.mode if jpeg_mode is None else jpeg_mode
     if attack in (None, "none"):
         return stego, None
     if attack == "gaussian":

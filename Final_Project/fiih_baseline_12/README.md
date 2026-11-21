@@ -13,9 +13,25 @@ Re-implementation of *FIIH: Fully Invertible Image Hiding for Secure and Robust*
   (simulated JPEG first, then real libjpeg with a straight-through gradient).
 - Loss: `50*MSE(stego,cover) + 50*(1-SSIM(stego,cover)) + MSE(rec,secret) + (1-SSIM(rec,secret))`.
 
+## Configuration
+**All configurable values live in `config.yaml`** (paths, data input, checkpoints, logs,
+model depth/width, optimizer, epochs, scheduler, warmup, early stopping, attack ranges,
+evaluation grid, plotting, seeds/device, test parameters). Nothing needs to be edited in the
+code to change a run.
+
+```bash
+python train.py                              # use config.yaml as-is
+python train.py --config configs/A1.yaml     # a small YAML with only the keys to override
+FIIH_CONFIG=configs/A1.yaml python evaluate.py
+python train.py --epochs 50                  # CLI flags still override the YAML
+```
+`config.py` deep-merges an override file on top of `config.yaml`, so an override file only needs
+the keys that differ. Paths left as `null` in the YAML must be supplied on the CLI.
+
 ## Files
 | file | purpose |
 |---|---|
+| `config.yaml`, `config.py` | single source of truth for every configurable value; loader / CLI merge |
 | `model.py` | dense blocks, invertible block (paper eqs. 9-10 + exact inverse), `FIIH` |
 | `wavelet.py` | Haar DWT / IWT |
 | `distortions.py` | Gaussian, dropout, field filling, differentiable JPEG, real JPEG |
