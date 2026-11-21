@@ -10,9 +10,9 @@ data:
   max_test_images: null                 # null = all
 
 paths:
-  output_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/Final_Project/fiih_ablation2/outputs"
-  checkpoint_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/Final_Project/fiih_ablation2/checkpoints"
-  benchmark_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/Final_Project/fiih_ablation2/benchmark"
+  output_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/Final_Project/fiih_ablation/outputs"
+  checkpoint_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/Final_Project/fiih_ablation/checkpoints"
+  benchmark_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/Final_Project/fiih_ablation/benchmark"
 
 training:
   epochs: 100
@@ -35,7 +35,7 @@ training:
   log_every: 50
   stego_psnr_cap: 50.0
   init_checkpoint: ""                  # optional weights-only initial checkpoint
-  resume_checkpoint: ""                # optional full training checkpoint
+  resume_checkpoint: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/Final_Project/fiih_ablation/checkpoints/last.pt"                # optional full training checkpoint
 
 attacks:
   warmup_epochs: 20
