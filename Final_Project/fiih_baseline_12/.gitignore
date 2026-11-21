@@ -1,0 +1,22 @@
+# training outputs and checkpoints
+runs/
+*.pt
+*.pth
+*.npy
+
+# evaluation outputs
+eval_panels/
+result_plots/
+demo_out/
+results*.csv
+
+# datasets
+DIV2K*/
+data/
+
+# python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
