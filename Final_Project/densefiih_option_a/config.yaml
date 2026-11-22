@@ -1,0 +1,115 @@
+seed: 42
+device: auto
+
+data:
+  # Expected layout:
+  # DIV2K/
+  #   train/  (DIV2K_train_HR images)
+  #   val/    (DIV2K_valid_HR images)
+  #   test/   (your held-out DIV2K test images)
+  root: ./DIV2K
+  train_dir: ./DIV2K/train
+  val_dir: ./DIV2K/val
+  test_dir: ./DIV2K/test
+  image_size: 128
+  channels: 3
+  extensions: [".png", ".jpg", ".jpeg", ".bmp", ".webp"]
+  num_workers: 4
+  pin_memory: true
+  random_crop_train: true
+  random_crop_eval: false
+  # Randomly pair two different images from the same split as cover and secret.
+  random_pair_train: true
+
+model:
+  # FIIH affine-coupling backbone; DenseJIN-style dense subnetworks.
+  coupling_blocks: 8
+  dense_layers: 4
+  growth_channels: 16
+  hidden_channels: 64
+  clamp_factor: 1.5
+  # FIIH uses DWT(secret) -> INN -> IWT(encoded secret).
+  wavelet: haar
+
+embedding:
+  range_mode: bounded_tanh    # bounded_tanh | direct
+  max_embedding_ratio: 0.95
+  minimum_margin: 0.00001
+
+training:
+  epochs: 300
+  batch_size: 4
+  learning_rate: 0.0001
+  weight_decay: 0.0
+  scheduler:
+    type: multistep
+    milestones: [50, 100, 150, 200]
+    gamma: 0.5
+  precision: float32          # float32 | float16 | bfloat16 | bfloat32
+  amp: true
+  grad_clip_norm: 1.0
+  log_every: 20
+  validate_every: 1
+  save_every: 1
+  sample_every: 5
+  resume: true
+  force_fresh: false
+
+loss:
+  cover_mse: 10.0
+  cover_ssim: 10.0
+  secret_mse: 1.0
+  secret_ssim: 1.0
+  low_frequency: 10.0
+  # Optional clean inverse consistency term.
+  inverse_consistency: 0.1
+
+distortion:
+  enabled: true
+  probability: 0.75
+  gaussian:
+    enabled: true
+    probability: 0.30
+    std_min: 0.0
+    std_max: 0.025
+  jpeg:
+    enabled: true
+    probability: 0.30
+    quality_min: 20
+    quality_max: 90
+  dropout:
+    enabled: true
+    probability: 0.20
+    max_fraction: 0.10
+    # Paper's field-pixel filling is used at receiver for detected dropped pixels.
+    field_size: 4                # 4 or 9
+  # The paper's primary robustness experiments focus on Gaussian, JPEG and dropout.
+  brightness_contrast:
+    enabled: false
+    probability: 0.10
+    brightness: 0.05
+    contrast_min: 0.9
+    contrast_max: 1.1
+
+patience:
+  enabled: true
+  monitor: val_secret_psnr
+  mode: max
+  epochs: 30
+  min_delta: 0.01
+  restore_best_weights: true
+
+checkpoint:
+  directory: ./results/checkpoints
+  keep_last: 5
+  save_best: true
+
+output:
+  metrics_dir: ./results/metrics
+  plots_dir: ./results/plots
+  samples_dir: ./results/samples
+
+evaluation:
+  batch_size: 1
+  save_images: true
+  attacks: [clean, gaussian, jpeg, dropout]
