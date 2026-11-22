@@ -1,102 +1,100 @@
-# FIIH: Fully Invertible Image Hiding - PyTorch implementation
+# MDF-FIIH: MFI-Net-inspired multi-level dense FIIH
 
-Re-implementation of *FIIH: Fully Invertible Image Hiding for Secure and Robust*
-(Huang, Huo, Gan, He; arXiv 2407.17155) for DIV2K.
+This repository extends the existing FIIH implementation. The original FIIH data protocol,
+Haar DWT/IWT, affine coupling equations, cover-subtraction convention and receiver-side
+field-pixel filling are retained. The optional `mfi_multilevel` feature mode replaces only
+the `phi`, `rho`, and `theta` coupling subnetworks with a fusion of a five-layer residual
+dense block (RDB) and a shape-preserving UCB-inspired branch.
 
-## How it works
-- Only the **secret** image enters the network: Haar DWT -> split 12 channels into 6+6 ->
-  16 invertible coupling blocks -> IWT -> residual `S_e`.
-- `stego = cover - S_e`. The receiver computes `S_e = cover - stego`, runs the same network
-  backwards and gets the secret. **The receiver must have the cover image** (paper: shared cover database).
-- Training inserts a noise layer between hide and reveal: Gaussian noise (sigma 10/20/30 on the 0-255 scale),
-  pixel dropout 0.1-0.9 with 9-field pixel filling at the receiver, JPEG QF 20/40/80
-  (simulated JPEG first, then real libjpeg with a straight-through gradient).
-- Loss: `50*MSE(stego,cover) + 50*(1-SSIM(stego,cover)) + MSE(rec,secret) + (1-SSIM(rec,secret))`.
+## Install
 
-## Files
-| file | purpose |
-|---|---|
-| `model.py` | dense blocks, invertible block (paper eqs. 9-10 + exact inverse), `FIIH` |
-| `wavelet.py` | Haar DWT / IWT |
-| `distortions.py` | Gaussian, dropout, field filling, differentiable JPEG, real JPEG |
-| `metrics.py` | PSNR, SSIM, loss |
-| `data.py` | random-crop dataset (DIV2K, COCO, ...) |
-| `train.py`, `evaluate.py`, `demo.py` | training, paper-style result table, single-pair demo |
-| `test_fiih.py` | CPU sanity tests (no data needed) |
-
-## Run on DIV2K
-```
-pip install -r requirements.txt
-python test_fiih.py
-
-# 1) clean model (paper Table I). DIV2K has 800 train images, so use many crops per image.
-python train.py --train-dir DIV2K_train_HR --val-dir DIV2K_valid_HR --attack none --out runs/clean
-
-# 2) robust models, fine-tuned from the clean one
-python train.py --train-dir DIV2K_train_HR --val-dir DIV2K_valid_HR --attack mixed \
-                --init runs/clean/last.pt --epochs 60 --out runs/mixed
-# or one model per attack: --attack gaussian | dropout | jpeg
-
-# 3) results table (clean, uint8, Gaussian, dropout, JPEG)
-python evaluate.py --ckpt runs/mixed/best.pt --data-dir DIV2K_valid_HR
-
-# 4) one image pair
-python demo.py --ckpt runs/mixed/best.pt --cover a.png --secret b.png
-```
-The paper trains on 50k COCO crops and only *tests* on DIV2K. Training on DIV2K train alone
-is supported and works with the same scripts; pass `--train-dir` with COCO to follow the paper exactly.
-
-## Endsem experiments (A1, A10, B1, D1)
-| ID | Flag | Component | Where it goes |
-|---|---|---|---|
-| A0 | (none) | baseline, 12 blocks | - |
-| A1 | `--attn cbam` | CBAM channel + spatial attention | inside phi/rho/theta, before the last conv |
-| A10 | `--attn triplet` | Triplet attention | same place as A1 |
-| B1 | `--swin` | Swin transformer pair (W-MSA + SW-MSA, window 8) | inside phi/rho/theta, on the 4th dense feature map |
-| D1 | `--enhance` (+ `--enhance-only`) | PRIS pre-/post-enhancement | receiver side, outside the invertible core |
-
-All add-ons are gated or zero-initialised, so a variant loaded from the baseline checkpoint
-(`--init`, loaded with strict=False) starts out identical to it. The invertible network stays
-exactly invertible with A1, A10 and B1 switched on (checked in `test_fiih.py`).
-
-Shared settings: `--blocks 12 --batch-size 4 --sqrt-lr --bf16`
-- `--sqrt-lr`: lr = 1e-4 x sqrt(batch / 8). If `nvidia-smi` shows the GPU underused, raise
-  `--batch-size`; the lr follows automatically.
-- `--bf16`: the subnets run in bfloat16 on CUDA; the coupling maths and the wavelets stay fp32,
-  so the inverse stays exact.
-
-```
-S="--train-dir DIV2K_train_HR --val-dir DIV2K_valid_HR --blocks 12 --batch-size 4 --sqrt-lr --bf16"
-
-# baseline: clean, then robust fine-tune (A0 = the control every variant is compared with)
-python train.py $S --attack none --out runs/A0_clean
-python train.py $S --attack mixed --init runs/A0_clean/best.pt --epochs 15 --out runs/A0
-
-# variants: the SAME fine-tune from the SAME clean baseline, one component switched on
-python train.py $S --attack mixed --init runs/A0_clean/best.pt --epochs 15 --attn cbam    --out runs/A1
-python train.py $S --attack mixed --init runs/A0_clean/best.pt --epochs 15 --attn triplet --out runs/A10
-python train.py $S --attack mixed --init runs/A0_clean/best.pt --epochs 15 --swin         --out runs/B1
-
-# D1 (PRIS, staged): freeze the robust baseline, train only the enhancers
-python train.py $S --attack mixed --init runs/A0/best.pt --epochs 15 --enhance --enhance-only --out runs/D1
-
-# same benchmark for every run, then the params / GFLOPs table
-python evaluate.py --ckpt runs/A1/best.pt --data-dir DIV2K_test_HR_created --out runs/A1/results.csv
-python profile_models.py
+```bash
+python -m pip install -r requirements.txt
 ```
 
-## Read this before trusting the numbers
-1. **8-bit quantisation.** The paper's ~51 dB cover/stego and secret/recovery PSNR look like
-   float-tensor results: the hidden residual is well below one gray level, so saving the stego
-   as an 8-bit PNG destroys most of it. `evaluate.py` prints a `clean_uint8` row and `demo.py`
-   compares float vs 8-bit. For a real pipeline you need to train with quantisation in the loop
-   (rounding with a straight-through gradient) - a one-line change in `train.py` if you want it.
-   The JPEG attack already rounds to 8-bit (real libjpeg), so JPEG results are realistic.
-2. **Paper typos handled.** Eqs. 11-12 (inverse) are inconsistent with eqs. 9-10; the correct inverse is
-   implemented and tested to machine precision. Eq. 15 should read MSE(secret, recovery).
-3. **Unspecified details (my choices).** Haar wavelet; clamp 2.0 in the exponent scale (HiNet);
-   one dropout sample per image drawn uniformly in 0.1-0.9; 4:2:0 chroma subsampling in simulated JPEG;
-   whether the paper trains one model per attack or one for all is unclear (both are supported);
-   "variance 10/20/30" is taken as std on the 0-255 scale (this reproduces the ~28 dB the paper reports at sigma=10).
-4. **Not included:** the SRNet steganalysis experiment (paper Fig. 10) and the baselines (HiNet, RIIS, CRoSS, FMIN).
-5. Exact paper numbers may not reproduce: no code was released, and the training schedule is only partly described.
+## Configure
+
+Edit `config.yaml`:
+
+- `model.feature_mode`: `mfi_multilevel` or `dense`
+- `model.blocks`, `model.growth`, `model.clamp`
+- `data.train`, `data.val`, `data.test`: one shared `folder` per split
+- `training.device`: `auto`, `cpu`, or `cuda`
+- `training.precision`: `float32`, `float16`, or `bfloat16`
+- `training.patience`, `training.epochs`, optimizer settings
+- `distortion`: attack activation probabilities and severity ranges
+
+`data.crop_size` must be divisible by 16 because the differentiable JPEG simulation uses
+8x8 DCT blocks and 4:2:0 chroma subsampling.
+
+### Precision note
+
+PyTorch does not define a `bfloat32` dtype. The supported choices are `float32`, `float16`,
+and `bfloat16`. CPU `float16` training is rejected with a clear error; CPU `bfloat16` is
+supported where the installed PyTorch CPU kernels support autocast. For CUDA, float16
+uses GradScaler; bfloat16 does not require gradient scaling. Coupling arithmetic is kept
+in float32 to protect inverse stability.
+
+## Train and resume
+
+```bash
+python train.py --config config.yaml
+```
+
+Training automatically resumes from `results/checkpoints/last.pt` when
+`training.auto_resume: true`. Checkpoints are loaded with `map_location` set to the
+currently selected device, so a run can be resumed on CPU after CUDA training or vice
+versa. The optimizer and scheduler state are restored too.
+
+To start a fresh run, change `output_dir` or remove the old `results/checkpoints` folder.
+To resume a particular checkpoint, set `training.resume_from`.
+
+Outputs:
+
+```text
+results/
+  checkpoints/  last.pt, best.pt, epoch_XXXX.pt
+  metrics/      training.csv, latest_metrics.json, test_metrics.json
+  plots/        training metric curves
+  samples/      cover/secret/stego/recovered panels
+```
+
+## Attack sampling semantics
+
+At each training batch, the parent `distortion.probability` controls whether an attack is
+applied. If applied, one enabled child attack is sampled proportionally to its child
+`probability`. Thus the supplied 0.30/0.40/0.30 values select Gaussian/JPEG/dropout,
+respectively. `brightness_contrast.enabled: false` keeps that attack out of sampling.
+Gaussian `std` is in normalized `[0,1]` image units; JPEG quality is sampled inclusively;
+dropout fraction is sampled from zero to `max_fraction`. For dropout, the receiver uses
+the known generated mask and the configured 4- or 9-field filling rule.
+
+The training implementation uses differentiable JPEG simulation. The clean validation
+and test metrics are measured without an attack; training metrics include the sampled
+attack distribution.
+
+## Tests
+
+```bash
+python test.py
+
+```
+
+`test_hybrid.py` checks the MDF-FIIH coupling inverse in float64, both field-filling
+neighbourhood sizes, and YAML-driven attack dispatch.
+
+## Architectural and protocol limitations
+
+- FIIH's receiver requires the matching original cover image to recover the encoded
+  residual. The implementation retains this requirement.
+- The coupling core is mathematically invertible. The transmission channel is not:
+  noise, quantisation, JPEG and dropout destroy information. Receiver-side field filling
+  is an approximation for dropout, not an exact inverse.
+- Cropping, resizing and geometric transformations are not in the supplied attack YAML.
+  They require spatial registration and, for cropping, a redundancy/patch strategy.
+  They are not silently enabled.
+- The MFI-Net UCB is adapted to preserve the exact feature-map dimensions required by the
+  coupling equations. GroupNorm is used rather than batch-statistic BatchNorm so the
+  subnet is a deterministic function in both forward and inverse calls.
+- `mfi_multilevel` checkpoints are not weight-compatible with the original `dense` subnet
+  architecture. Use a separate output directory when switching feature modes.

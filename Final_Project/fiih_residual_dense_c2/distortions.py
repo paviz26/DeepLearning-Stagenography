@@ -8,26 +8,13 @@ import math
 import torch
 import torch.nn.functional as F
 
-GAUSS_SIGMAS = (10, 20, 30)   # std on the 0-255 scale (matches the ~28 dB PSNR in paper Table II)
-JPEG_QFS = (20, 40, 80)
-DROP_RANGE = (0.1, 0.9)
-
 
 # ---------------------------------------------------------------- Gaussian / dropout
-def gaussian_noise(x, sigma255):
-    return x + torch.randn_like(x) * (sigma255 / 255.0)
-
-
 def random_dropout(x, ratio):
     """Randomly zero whole pixel positions. Returns (dropped, mask) with mask=1 for kept pixels."""
     b, _, h, w = x.shape
     mask = (torch.rand(b, 1, h, w, device=x.device) >= ratio).to(x.dtype)
     return x * mask, mask
-
-
-def infer_mask(received):
-    """Receiver side: dropped pixels are exactly (0,0,0)."""
-    return (received.abs().sum(1, keepdim=True) > 0).to(received.dtype)
 
 
 def field_fill(resid, mask, k=3, iters=1):
@@ -129,27 +116,3 @@ def diff_jpeg(x, quality, chroma_subsample=True):
     b = y + 1.772 * (cb - 128.0)
     return (torch.cat([r, g, b], 1) / 255.0).clamp(0, 1)
 
-
-def real_jpeg(x, quality):
-    """Actual libjpeg compression (forward) with a straight-through gradient. The stego is
-    rounded to 8 bit first, exactly as it would be when saved before upload."""
-    from torchvision.io import decode_jpeg, encode_jpeg
-    u8 = (x.detach().clamp(0, 1) * 255.0).round().to(torch.uint8).cpu()
-    out = [decode_jpeg(encode_jpeg(img, quality=int(quality))) for img in u8]
-    y = torch.stack(out).to(x.dtype).div(255.0).to(x.device)
-    return x + (y - x).detach()
-
-
-# ---------------------------------------------------------------- dispatcher
-def transmit(stego, attack, strength=None, jpeg_mode="sim"):
-    """Returns (received_image, mask). mask is only set for dropout."""
-    if attack in (None, "none"):
-        return stego, None
-    if attack == "gaussian":
-        return gaussian_noise(stego, strength), None
-    if attack == "dropout":
-        return random_dropout(stego, strength)
-    if attack == "jpeg":
-        fn = real_jpeg if jpeg_mode == "real" else diff_jpeg
-        return fn(stego, strength), None
-    raise ValueError(attack)

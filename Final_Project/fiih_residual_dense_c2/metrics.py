@@ -30,13 +30,3 @@ def ssim(x, y, reduce=True):
     per = m.flatten(1).mean(1)
     return per.mean() if reduce else per
 
-
-def fiih_loss(cover, stego, secret, rec, lam=(50.0, 50.0, 1.0, 1.0)):
-    """L = l1*MSE(stego,cover) + l2*(1-SSIM(stego,cover)) + l3*MSE(rec,secret) + l4*(1-SSIM(rec,secret)).
-    (The paper's eq. 15 prints MSE(Secret, Cover); it means MSE(Secret, Recovery).)"""
-    l1 = F.mse_loss(stego, cover)
-    l2 = 1 - ssim(stego, cover)
-    l3 = F.mse_loss(rec, secret)
-    l4 = 1 - ssim(rec, secret)
-    total = lam[0] * l1 + lam[1] * l2 + lam[2] * l3 + lam[3] * l4
-    return total, (l1.item(), l2.item(), l3.item(), l4.item())

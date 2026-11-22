@@ -1,4 +1,4 @@
-"""FIIH: Fully Invertible Image Hiding (Huang, Huo, Gan, He; arXiv 2407.17155).
+"""MDF-FIIH: multi-level dense Fully Invertible Image Hiding.
 
 Only the SECRET image goes through the invertible network (the cover is not an input):
 
@@ -17,31 +17,19 @@ Exact inverse:
 NOTE: the paper's printed eqs. 11-12 write phi(u2^{i+1}) and theta(u1^i), which is a typo; those
 would not invert eqs. 9-10. The correct inverse above is what is implemented and tested.
 
-Endsem additions (all off by default, see modules.py):
-    attn   = "cbam" (A1) | "triplet" (A10)  attention on the dense features inside phi/rho/theta
-    swin   = True (B1)                       Swin transformer pair inside phi/rho/theta
-    enhance= True (D1)                       PRIS pre-/post-enhancement on the receiver side
-    bf16   = True                            subnets run in bfloat16; coupling maths stays fp32
 """
 import torch
 import torch.nn as nn
 
 from distortions import field_fill
-from modules import ATTENTIONS, Enhancer, Gated, SwinBlock
+from modules import Enhancer
 from wavelet import dwt, iwt
 
 
 class DenseBlock(nn.Module):
-    """5-conv dense block (as in HiNet / SteganoGAN). Last conv is zero-initialised so every
-    coupling block starts as the identity.
+    """5-conv dense block. The last convolution is zero-initialised for identity start."""
 
-    Optional add-ons (gated, identity at start):
-      swin: Swin pair on the 4th dense feature map (gc channels)
-      attn: attention on the concatenated features right before the last conv
-    """
-
-    def __init__(self, c_in: int, c_out: int, gc: int = 32, attn: str = "none", swin: bool = False,
-                 swin_heads: int = 4, swin_window: int = 8):
+    def __init__(self, c_in: int, c_out: int, gc: int = 32):
         super().__init__()
         self.c1 = nn.Conv2d(c_in, gc, 3, 1, 1)
         self.c2 = nn.Conv2d(c_in + gc, gc, 3, 1, 1)
@@ -55,19 +43,12 @@ class DenseBlock(nn.Module):
             nn.init.zeros_(m.bias)
         nn.init.zeros_(self.c5.weight)
         nn.init.zeros_(self.c5.bias)
-        self.swin = Gated(SwinBlock(gc, swin_heads, swin_window)) if swin else None
-        self.attn = Gated(ATTENTIONS[attn](c_in + 4 * gc)) if attn != "none" else None
-
     def forward(self, x):
         x1 = self.act(self.c1(x))
         x2 = self.act(self.c2(torch.cat([x, x1], 1)))
         x3 = self.act(self.c3(torch.cat([x, x1, x2], 1)))
         x4 = self.act(self.c4(torch.cat([x, x1, x2, x3], 1)))
-        if self.swin is not None:
-            x4 = self.swin(x4)
         f = torch.cat([x, x1, x2, x3, x4], 1)
-        if self.attn is not None:
-            f = self.attn(f)
         return self.c5(f)
 
 
@@ -155,14 +136,14 @@ class MultiLevelDenseFeatureExtractor(nn.Module):
 
 class InvBlock(nn.Module):
     def __init__(self, c1: int = 6, c2: int = 6, clamp: float = 2.0, bf16: bool = False,
-                 feature_mode: str = "dense", growth: int = 16, **sub):
+                 feature_mode: str = "dense", growth: int = 16):
         super().__init__()
         if feature_mode not in ("dense", "mfi_multilevel"):
             raise ValueError(f"unknown feature_mode: {feature_mode}")
         def make(cin, cout):
             if feature_mode == "mfi_multilevel":
                 return MultiLevelDenseFeatureExtractor(cin, cout, growth=growth)
-            return DenseBlock(cin, cout, **sub)
+            return DenseBlock(cin, cout)
         self.phi = make(c2, c1)
         self.rho = make(c1, c2)
         self.theta = make(c1, c2)
@@ -193,16 +174,15 @@ class InvBlock(nn.Module):
 
 
 class FIIH(nn.Module):
-    def __init__(self, n_blocks: int = 16, clamp: float = 2.0, sign: str = "minus", attn: str = "none",
-                 swin: bool = False, enhance: bool = False, bf16: bool = False,
+    def __init__(self, n_blocks: int = 16, clamp: float = 2.0, sign: str = "minus",
+                 enhance: bool = False, bf16: bool = False,
                  feature_mode: str = "dense", growth: int = 16):
         super().__init__()
         assert sign in ("minus", "plus")
-        assert attn == "none" or attn in ATTENTIONS, f"unknown attention {attn}"
         self.sign = sign  # "minus": stego = cover - S_e (FIIH); "plus": cover + S_e (FIIH+)
         self.feature_mode = feature_mode
         self.growth = growth
-        self.blocks = nn.ModuleList([InvBlock(6, 6, clamp, bf16, feature_mode=feature_mode, growth=growth, attn=attn, swin=swin) for _ in range(n_blocks)])
+        self.blocks = nn.ModuleList([InvBlock(6, 6, clamp, bf16, feature_mode=feature_mode, growth=growth) for _ in range(n_blocks)])
         # D1 (PRIS): receiver-side enhancers, outside the invertible core
         self.pre = Enhancer(3) if enhance else None
         self.post = Enhancer(3) if enhance else None
@@ -253,11 +233,3 @@ class FIIH(nn.Module):
         s_e = self.hide(secret)
         stego = self.make_stego(cover, s_e)
         return stego, self.reveal(self.residual(cover, stego))
-
-
-def build_model(a: dict) -> FIIH:
-    """Build FIIH from a checkpoint's saved args (older checkpoints lack the new keys)."""
-    return FIIH(a.get("blocks", 16), clamp=a.get("clamp", 2.0), sign=a.get("sign", "minus"),
-                attn=a.get("attn", "none"), swin=a.get("swin", False), enhance=a.get("enhance", False),
-                bf16=a.get("bf16", False), feature_mode=a.get("feature_mode", "dense"),
-                growth=a.get("growth", 16))

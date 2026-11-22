@@ -1,8 +1,8 @@
-"""Focused tests for MDF-FIIH and configurable attacks. Run: python test_hybrid.py"""
+"""Focused tests for MDF-FIIH and configurable attacks."""
 import torch
 from model import FIIH
 from distortions import field_fill
-from train_yaml import apply_configured_distortion
+from train import apply_configured_distortion
 from wavelet import dwt, iwt
 
 
