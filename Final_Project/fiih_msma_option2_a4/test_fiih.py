@@ -2,7 +2,10 @@
 import torch
 import torch.nn.functional as F
 
-from distortions import diff_jpeg, field_fill, infer_mask, random_dropout, real_jpeg, transmit, apply_extended_attack
+from distortions import (
+    apply_channel_attack, apply_extended_attack, diff_jpeg, field_fill, field_pixel_fill,
+    infer_mask, random_dropout, real_jpeg, transmit,
+)
 from metrics import fiih_loss, psnr, ssim
 from model import FIIH
 from wavelet import dwt, iwt
@@ -65,6 +68,30 @@ def test_field_fill():
     dropped, m = random_dropout(torch.rand(2, 3, 16, 16) + 0.1, 0.5)
     assert torch.equal(infer_mask(dropped), m)
     print("field fill + mask inference OK")
+
+
+def test_configured_channel_attacks():
+    x = smooth_images(2, 64)
+    cfg = {
+        "enabled": True,
+        "probability": 1.0,
+        "gaussian": {"enabled": True, "probability": 1.0, "std_min": 0.0, "std_max": 0.0},
+        "jpeg": {"enabled": True, "probability": 1.0, "quality_min": 90, "quality_max": 90},
+        "dropout": {"enabled": True, "probability": 1.0, "max_fraction": 0.1},
+        "brightness_contrast": {"enabled": False},
+    }
+    received, mask = apply_channel_attack(x, cfg)
+    assert received.shape == x.shape and torch.isfinite(received).all()
+    assert mask.shape == (x.size(0), 1, x.size(2), x.size(3))
+    assert torch.equal(received * (1 - mask), torch.zeros_like(received))
+
+    residual = torch.full((1, 3, 5, 5), 0.5)
+    mask = torch.ones(1, 1, 5, 5)
+    mask[:, :, 2, 2] = 0
+    for field_size in (4, 9):
+        filled = field_pixel_fill(residual * mask, mask, field_size)
+        assert torch.allclose(filled, residual)
+    print("config-driven channel attacks and 4/9-field filling OK")
 
 
 def test_jpeg_sim_vs_real():
@@ -146,6 +173,7 @@ if __name__ == "__main__":
     test_wavelet()
     test_inn_exact_inverse()
     test_field_fill()
+    test_configured_channel_attacks()
     test_option2_attacks()
     test_ssim_psnr()
     test_jpeg_sim_vs_real()

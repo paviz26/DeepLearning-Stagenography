@@ -1,0 +1,82 @@
+seed: 42
+output_dir: results
+
+model:
+  architecture: mdf_fiih
+  feature_mode: mfi_multilevel
+  blocks: 8
+  clamp: 2.0
+  growth: 16
+  sign: minus
+  enhance: false
+
+data:
+  crop_size: 128                 # Must be divisible by 16 for differentiable JPEG.
+  train:
+    cover_dir: ./data/train
+    secret_dir: ./data/train     # May be a separate directory.
+    crops_per_image: 8
+  val:
+    cover_dir: ./data/val
+    secret_dir: ./data/val
+    crops_per_image: 1
+  test:
+    cover_dir: ./data/test
+    secret_dir: ./data/test
+    crops_per_image: 1
+
+training:
+  device: auto                   # auto | cpu | cuda
+  precision: float32             # float32 | float16 | bfloat16
+  epochs: 150
+  batch_size: 4
+  workers: 4
+  learning_rate: 0.0002
+  weight_decay: 0.0
+  grad_clip: 1.0
+  patience: 20
+  lr_patience: 5
+  lr_factor: 0.5
+  auto_resume: true              # Automatically resumes results/checkpoints/last.pt
+  resume_from: null              # Optional explicit checkpoint; used if no auto-resume checkpoint exists.
+  save_every: 5
+
+loss:
+  weights:
+    hide_mse: 50.0
+    hide_ssim: 50.0
+    recover_mse: 1.0
+    recover_ssim: 1.0
+    frequency: 0.5
+  frequency:
+    enabled: true
+    ll_weight: 1.0
+    lh_weight: 0.5
+    hl_weight: 0.5
+
+distortion:
+  enabled: true
+  probability: 1
+  gaussian:
+    enabled: true
+    probability: 0.30
+    std_min: 0.0
+    std_max: 0.025
+  jpeg:
+    enabled: true
+    probability: 0.40
+    quality_min: 20
+    quality_max: 90
+  dropout:
+    enabled: true
+    probability: 0.30
+    max_fraction: 0.10
+    # Receiver-side FIIH field-pixel filling: 4 or 9.
+    field_size: 4
+    fill_iters: 2
+  brightness_contrast:
+    enabled: false
+    probability: 0.20
+    brightness: 0.05
+    contrast_min: 0.9
+    contrast_max: 1.1

@@ -28,8 +28,8 @@ model:
 
 training:
   epochs: 130
-  batch_size: 8              # must be even: half covers, half secrets
-  learning_rate: 0.000141421
+  batch_size: 16              # must be even: half covers, half secrets
+  learning_rate: 0.0002
   optimizer: adam
   weight_decay: 0.0
   scheduler:
@@ -45,6 +45,31 @@ training:
   resume: auto               # auto = latest checkpoint if present; false = fresh run
   save_samples_every: 1
   loss_weights: [50.0, 50.0, 1.0, 1.0]
+
+distortion:
+  enabled: true
+  probability: 1
+  gaussian:
+    enabled: true
+    probability: 0.30
+    std_min: 0.0
+    std_max: 0.025
+  jpeg:
+    enabled: true
+    probability: 0.40
+    quality_min: 20
+    quality_max: 90
+  dropout:
+    enabled: true
+    probability: 0.30
+    max_fraction: 0.10
+    field_size: 4
+  brightness_contrast:
+    enabled: false
+    probability: 0.20
+    brightness: 0.05
+    contrast_min: 0.9
+    contrast_max: 1.1
 
 channel:
   train_attacks: [gaussian, dropout, jpeg, resize, crop, blur, brightness, contrast, saturation]

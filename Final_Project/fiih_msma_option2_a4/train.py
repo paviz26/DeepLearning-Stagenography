@@ -7,7 +7,7 @@ import yaml
 from torch.utils.data import DataLoader
 
 from data import CropDataset, load_all
-from distortions import apply_extended_attack, field_fill
+from distortions import apply_channel_attack, apply_extended_attack
 from metrics import fiih_loss, psnr, ssim
 from model import FIIH
 from viz import save_panel
@@ -68,8 +68,16 @@ def forward_batch(model, cover, secret, cfg, precision_dtype, device, mode=None,
     with torch.autocast(device_type=device.type, dtype=precision_dtype, enabled=amp):
         residual = model.hide(secret)
         stego = model.make_stego(cover, residual)
-        received, mask, used_attack, strength = attack_batch(stego, cfg, mode, jpeg_mode)
-        rx = model.receive_residual(cover, received, mask, cfg["channel"]["fill_iters"])
+        if "distortion" in cfg and mode in (None, "mixed"):
+            received, mask = apply_channel_attack(
+                stego, cfg["distortion"], real_jpeg=(jpeg_mode == "real"))
+            used_attack, strength = "distortion", "configured"
+            field_size = cfg["distortion"].get("dropout", {}).get("field_size")
+        else:
+            received, mask, used_attack, strength = attack_batch(stego, cfg, mode, jpeg_mode)
+            field_size = None
+        rx = model.receive_residual(cover, received, mask, cfg["channel"]["fill_iters"],
+                                    field_size=field_size)
         recovered = model.reveal(rx)
     return stego.float(), recovered.float(), used_attack, strength
 
@@ -180,7 +188,8 @@ def main():
         if ck.get("scaler"): scaler.load_state_dict(ck["scaler"])
         start_epoch, best, bad = ck["epoch"]+1, ck["best_metric"], ck["bad_validations"]
         random.setstate(ck["python_rng"]); np.random.set_state(ck["numpy_rng"]); torch.set_rng_state(ck["torch_rng"].cpu())
-        if torch.cuda.is_available() and ck.get("cuda_rng"): torch.cuda.set_rng_state_all(ck["cuda_rng"])
+        if torch.cuda.is_available() and ck.get("cuda_rng"):
+            torch.cuda.set_rng_state_all([state.cpu() for state in ck["cuda_rng"]])
         print(f"Resumed automatically from {latest} at epoch {start_epoch}.")
     elif resume_mode == "yes":
         raise FileNotFoundError(f"--resume yes requested but {latest} does not exist")
@@ -228,8 +237,9 @@ def main():
         clean = evaluate(model, val_x, cfg, device, precision_dtype, "none", cfg["channel"]["jpeg_mode"])
         val_attack = cfg["channel"]["validation_attack"]
         if val_attack == "mixed":
-            val_attack = random.choice(cfg["channel"]["train_attacks"])
-        attacked = evaluate(model, val_x, cfg, device, precision_dtype, val_attack, cfg["channel"]["jpeg_mode"])
+            attacked = evaluate(model, val_x, cfg, device, precision_dtype, "mixed", cfg["channel"]["jpeg_mode"])
+        else:
+            attacked = evaluate(model, val_x, cfg, device, precision_dtype, val_attack, cfg["channel"]["jpeg_mode"])
         row = {"epoch":epoch, "train_loss":train_loss,
                "val_stego_psnr_clean":clean["stego_psnr"], "val_secret_psnr_clean":clean["secret_psnr"],
                "val_stego_psnr_attacked":attacked["stego_psnr"], "val_stego_ssim_attacked":attacked["stego_ssim"],
@@ -269,8 +279,6 @@ def main():
             best_ck=torch.load(best_path,map_location=device,weights_only=False); model.load_state_dict(best_ck["model"])
         test_clean=evaluate(model,test_x,cfg,device,precision_dtype,"none",cfg["channel"]["jpeg_mode"])
         test_mode = cfg["channel"]["validation_attack"]
-        if test_mode == "mixed":
-            test_mode = random.choice(cfg["channel"]["train_attacks"])
         test_attack=evaluate(model,test_x,cfg,device,precision_dtype,test_mode,cfg["channel"]["jpeg_mode"])
         with open(dirs["metrics"]/"test_metrics.txt","w") as f:
             f.write("CLEAN\\n"+str(test_clean)+"\\nATTACKED\\n"+str(test_attack)+"\\n")

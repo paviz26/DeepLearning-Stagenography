@@ -3,7 +3,9 @@ pixel filling at the receiver) and JPEG compression.
 
 Images are float tensors in [0, 1], shape (B, 3, H, W).
 """
+import io
 import math
+import random
 
 import torch
 import torch.nn.functional as F
@@ -43,6 +45,91 @@ def field_fill(resid, mask, k=3, iters=1):
         s = s + (1 - m) * fill
         m = torch.clamp(m + (1 - m) * (msum > 0).to(m.dtype), max=1.0)
     return s
+
+
+def field_pixel_fill(resid, mask, field_size=4):
+    """Fill dropped residual pixels from their cardinal or 8-connected neighbours."""
+    if field_size not in (4, 9):
+        raise ValueError("field_size must be 4 or 9.")
+    valid = mask.to(resid.dtype)
+    kernel = resid.new_tensor([[0, 1, 0], [1, 0, 1], [0, 1, 0]]).view(1, 1, 3, 3)
+    if field_size == 9:
+        kernel = resid.new_ones((1, 1, 3, 3))
+        kernel[..., 1, 1] = 0
+    kernel = kernel / kernel.sum()
+    channels = resid.shape[1]
+    weights = kernel.repeat(channels, 1, 1, 1)
+    numerator = F.conv2d(resid * valid, weights, padding=1, groups=channels)
+    denominator = F.conv2d(valid, kernel, padding=1)
+    estimate = numerator / denominator.clamp_min(1e-6)
+    return torch.where(valid.bool(), resid, estimate)
+
+
+def _jpeg_roundtrip(batch, quality):
+    from PIL import Image
+    import torchvision.transforms.functional as TF
+
+    outputs = []
+    for image in batch:
+        buffer = io.BytesIO()
+        pil_image = TF.to_pil_image(image.detach().cpu().clamp(0, 1))
+        pil_image.save(buffer, format="JPEG", quality=quality)
+        buffer.seek(0)
+        outputs.append(TF.to_tensor(Image.open(buffer).convert("RGB")))
+    restored = torch.stack(outputs).to(device=batch.device, dtype=batch.dtype)
+    return batch + (restored - batch).detach()
+
+
+def apply_channel_attack(stego, cfg, forced=None, real_jpeg=False):
+    """Apply config-driven Gaussian, JPEG, and dropout distortions."""
+    if not cfg.get("enabled", True):
+        return stego, None
+    if forced is None and random.random() > cfg.get("probability", 1.0):
+        return stego, None
+
+    x = stego
+    dropout_mask = None
+
+    gaussian = cfg.get("gaussian", {})
+    if gaussian.get("enabled", True) and (
+        forced == "gaussian"
+        or (forced is None and random.random() < gaussian.get("probability", 0.30))
+    ):
+        std = random.uniform(gaussian.get("std_min", 0.0), gaussian.get("std_max", 0.025))
+        x = (x + torch.randn_like(x) * std).clamp(0, 1)
+
+    jpeg = cfg.get("jpeg", {})
+    if jpeg.get("enabled", True) and (
+        forced == "jpeg"
+        or (forced is None and random.random() < jpeg.get("probability", 0.40))
+    ):
+        quality = random.randint(jpeg.get("quality_min", 20), jpeg.get("quality_max", 90))
+        x = _jpeg_roundtrip(x, quality) if real_jpeg else diff_jpeg(x, quality)
+
+    dropout = cfg.get("dropout", {})
+    if dropout.get("enabled", True) and (
+        forced == "dropout"
+        or (forced is None and random.random() < dropout.get("probability", 0.30))
+    ):
+        fraction = random.uniform(0.0, dropout.get("max_fraction", 0.10))
+        dropout_mask = (torch.rand_like(x[:, :1]) >= fraction).to(x.dtype)
+        x = x * dropout_mask
+
+    brightness_contrast = cfg.get("brightness_contrast", {})
+    if brightness_contrast.get("enabled", False) and forced is None and (
+        random.random() < brightness_contrast.get("probability", 0.20)
+    ):
+        contrast = random.uniform(
+            brightness_contrast.get("contrast_min", 0.9),
+            brightness_contrast.get("contrast_max", 1.1),
+        )
+        brightness = random.uniform(
+            -brightness_contrast.get("brightness", 0.05),
+            brightness_contrast.get("brightness", 0.05),
+        )
+        x = (x * contrast + brightness).clamp(0, 1)
+
+    return x.clamp(0, 1), dropout_mask
 
 
 # ---------------------------------------------------------------- JPEG

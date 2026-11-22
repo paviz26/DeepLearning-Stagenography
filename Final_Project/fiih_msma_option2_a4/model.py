@@ -21,7 +21,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from distortions import field_fill
+from distortions import field_fill, field_pixel_fill
 from wavelet import dwt, iwt
 from msma import MSMA
 from enhancement import ResidualEnhancer
@@ -109,12 +109,15 @@ class FIIH(nn.Module):
     def residual(self, cover, stego):
         return cover - stego if self.sign == "minus" else stego - cover
 
-    def receive_residual(self, cover, received, mask=None, fill_iters: int = 1):
-        """S_e as the receiver sees it. After dropout, dropped positions are filled from the
-        average of their kept 3x3 neighbours (paper's 9-field pixel filling)."""
+    def receive_residual(self, cover, received, mask=None, fill_iters: int = 1,
+                         field_size=None):
+        """Recover the embedded residual, optionally filling missing pixels at the receiver."""
         resid = self.residual(cover, received)
         if mask is not None:
-            resid = field_fill(resid * mask, mask, k=3, iters=fill_iters)
+            if field_size is None:
+                resid = field_fill(resid * mask, mask, k=3, iters=fill_iters)
+            else:
+                resid = field_pixel_fill(resid * mask, mask, field_size)
         return resid
 
     def reveal_core(self, s_e: torch.Tensor) -> torch.Tensor:
