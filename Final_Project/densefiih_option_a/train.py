@@ -130,9 +130,9 @@ def main():
         if rng:
             random.setstate(rng["python"])
             np.random.set_state(rng["numpy"])
-            torch.set_rng_state(rng["torch"])
+            torch.set_rng_state(rng["torch"].cpu())
             if torch.cuda.is_available() and rng.get("cuda") is not None:
-                torch.cuda.set_rng_state_all(rng["cuda"])
+                torch.cuda.set_rng_state_all([state.cpu() for state in rng["cuda"]])
         print(f"Resuming at epoch {start_epoch}; best epoch={best_epoch}, patience counter={bad_epochs}")
 
     patience_cfg = cfg["patience"]

@@ -7,10 +7,10 @@ data:
   #   train/  (DIV2K_train_HR images)
   #   val/    (DIV2K_valid_HR images)
   #   test/   (your held-out DIV2K test images)
-  root: ./DIV2K
-  train_dir: ./DIV2K/train
-  val_dir: ./DIV2K/val
-  test_dir: ./DIV2K/test
+  root: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K"
+  train_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_train_HR"
+  val_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_valid_HR"
+  test_dir: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_test_HR_created"
   image_size: 128
   channels: 3
   extensions: [".png", ".jpg", ".jpeg", ".bmp", ".webp"]
@@ -45,7 +45,7 @@ training:
     type: multistep
     milestones: [50, 100, 150, 200]
     gamma: 0.5
-  precision: float32          # float32 | float16 | bfloat16 | bfloat32
+  precision: bfloat16          # float32 | float16 | bfloat16 | bfloat32
   amp: true
   grad_clip_norm: 1.0
   log_every: 20
@@ -66,7 +66,7 @@ loss:
 
 distortion:
   enabled: true
-  probability: 0.75
+  probability: 1
   gaussian:
     enabled: true
     probability: 0.30
@@ -101,7 +101,7 @@ patience:
 
 checkpoint:
   directory: ./results/checkpoints
-  keep_last: 5
+  keep_last: 2
   save_best: true
 
 output:
