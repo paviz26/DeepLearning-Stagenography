@@ -1,22 +1,24 @@
 seed: 42
-device: auto
+device: cuda
 
 data:
-  # Each split contains matching filenames in cover_dir and secret_dir.
-  # Example: data/train/cover/0001.png and data/train/secret/0001.png
+  # One folder per split. Each batch from a folder is split in half:
+  # the first half is used as cover and the second half as secret.
+  # Folder names are resolved under data_root unless they are absolute paths.
+  data_root: ./data
   train:
-    cover_dir: ./data/train/cover
-    secret_dir: ./data/train/secret
+    folder: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_train_HR"
   val:
-    cover_dir: ./data/val/cover
-    secret_dir: ./data/val/secret
+    folder: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_valid_HR"
   test:
-    cover_dir: ./data/test/cover
-    secret_dir: ./data/test/secret
-  image_size: 256
+    folder: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_test_HR_created"
+  # Random patches during training / deterministic center crops when evaluating.
+  patch_size: 256
+  # Downscale large images on load to bound RAM use; null keeps full resolution.
+  max_side: 1024
   channels: 3
   extensions: [".png", ".jpg", ".jpeg", ".bmp", ".webp"]
-  num_workers: 4
+  num_workers: 1
   pin_memory: true
 
 model:
@@ -92,7 +94,7 @@ distortion:
 
 checkpoint:
   directory: ./results/checkpoints
-  keep_last: 5
+  keep_last: 2
   save_best: true
   monitor: val_secret_psnr
   mode: max

@@ -18,7 +18,13 @@ def set_seed(seed):
 def resolve_device(value):
     if value == "auto":
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    return torch.device(value)
+    device = torch.device(value)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError(
+            "CUDA was requested, but torch.cuda.is_available() is False. "
+            "Check the NVIDIA driver and install a CUDA-enabled PyTorch build."
+        )
+    return device
 
 
 def resolve_dtype(name):

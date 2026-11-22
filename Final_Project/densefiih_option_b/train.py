@@ -5,7 +5,7 @@ from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from tqdm import tqdm
 
-from data import PairedImageDataset
+from dataset import ImageDataset, load_images_from_folder, resolve_patch_size, split_cover_secret
 from models.network import DenseFIIHOptionB
 from distortions import apply_distortions
 from losses import compute_losses, psnr
@@ -30,8 +30,9 @@ def validate(model, loader, device, distortion_cfg, weights, amp_dtype, use_amp)
     sums = {"loss": 0.0, "cover_psnr": 0.0, "secret_psnr": 0.0}
     count = 0
     for batch in loader:
-        cover = batch["cover"].to(device, non_blocking=True)
-        secret = batch["secret"].to(device, non_blocking=True)
+        cover_images, secret_images = split_cover_secret(batch)
+        cover = cover_images.to(device, non_blocking=True)
+        secret = secret_images.to(device, non_blocking=True)
         with torch.autocast(device_type=device.type, dtype=amp_dtype,
                             enabled=use_amp and device.type == "cuda"):
             stego = model(cover, secret)["stego"]
@@ -52,6 +53,10 @@ def main():
     cfg = yaml.safe_load(open(args.config, "r"))
     set_seed(cfg["seed"])
     device = resolve_device(cfg.get("device", "auto"))
+    if device.type == "cuda":
+        print(f"[device] {device} - {torch.cuda.get_device_name(device)}")
+    else:
+        print(f"[device] {device} (CUDA unavailable; training on CPU)")
     precision = cfg["training"]["precision"]
     dtype = resolve_dtype(precision)
     if precision.lower() == "bfloat32":
@@ -60,17 +65,25 @@ def main():
     scaler = torch.cuda.amp.GradScaler(enabled=use_amp and dtype == torch.float16)
 
     d = cfg["data"]
-    train_ds = PairedImageDataset(**{
-        "cover_dir": d["train"]["cover_dir"], "secret_dir": d["train"]["secret_dir"],
-        "image_size": d["image_size"], "extensions": tuple(d["extensions"])
-    })
-    val_ds = PairedImageDataset(**{
-        "cover_dir": d["val"]["cover_dir"], "secret_dir": d["val"]["secret_dir"],
-        "image_size": d["image_size"], "extensions": tuple(d["extensions"])
-    })
-    train_loader = DataLoader(train_ds, batch_size=cfg["training"]["batch_size"], shuffle=True,
+    # One folder per split. A batch is later split into cover/secret halves.
+    train_images = load_images_from_folder(
+        d.get("data_root", "."), d["train"]["folder"],
+        max_side=d.get("max_side"), split_name="train",
+        extensions=tuple(d["extensions"]))
+    val_images = load_images_from_folder(
+        d.get("data_root", "."), d["val"]["folder"],
+        max_side=d.get("max_side"), split_name="validation",
+        extensions=tuple(d["extensions"]))
+
+    patch_size = resolve_patch_size(d)
+    train_ds = ImageDataset(train_images, patch_size=patch_size, train=True)
+    val_ds = ImageDataset(val_images, patch_size=patch_size, train=False)
+    print(f"[data] train images: {len(train_ds)}  validation images: {len(val_ds)}")
+
+    # Loader batches are twice the model batch size because each is split in half.
+    train_loader = DataLoader(train_ds, batch_size=cfg["training"]["batch_size"] * 2, shuffle=True,
         num_workers=d["num_workers"], pin_memory=d["pin_memory"], drop_last=True)
-    val_loader = DataLoader(val_ds, batch_size=cfg["training"]["batch_size"], shuffle=False,
+    val_loader = DataLoader(val_ds, batch_size=cfg["training"]["batch_size"] * 2, shuffle=False,
         num_workers=d["num_workers"], pin_memory=d["pin_memory"])
 
     model = build_model(cfg).to(device)
@@ -109,8 +122,9 @@ def main():
         running = 0.0
         pbar = tqdm(train_loader, desc=f"Epoch {epoch}/{cfg['training']['epochs']}")
         for step, batch in enumerate(pbar, 1):
-            cover = batch["cover"].to(device, non_blocking=True)
-            secret = batch["secret"].to(device, non_blocking=True)
+            cover_images, secret_images = split_cover_secret(batch)
+            cover = cover_images.to(device, non_blocking=True)
+            secret = secret_images.to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast(device_type=device.type, dtype=dtype,
                                 enabled=use_amp):
@@ -167,9 +181,10 @@ def main():
         if epoch % cfg["training"]["sample_every"] == 0:
             model.eval()
             b = next(iter(val_loader))
+            cover_images, secret_images = split_cover_secret(b)
             with torch.no_grad():
-                c = b["cover"].to(device)
-                s = b["secret"].to(device)
+                c = cover_images.to(device)
+                s = secret_images.to(device)
                 result = model(c, s)
                 rec = model.decode(result["stego"])
             save_image_tensor(result["stego"][0], Path(out["samples_dir"]) / f"epoch_{epoch:05d}_stego.png")

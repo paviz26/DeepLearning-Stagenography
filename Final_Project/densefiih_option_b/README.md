@@ -19,22 +19,25 @@ cannot be guaranteed.
 
 ## Dataset layout
 
-Use matching filenames for cover and secret pairs:
+There is a **single image folder per split** (no separate cover/secret
+folders). Each batch drawn from a folder is split into two equal halves: the
+first half is used as cover and the second half as secret, as in the PRIS
+loader.
 
 ```text
 data/
-  train/
-    cover/ 000001.png ...
-    secret/000001.png ...
-  val/
-    cover/ ...
-    secret/ ...
-  test/
-    cover/ ...
-    secret/ ...
+  train/ 000001.png ...
+  val/   ...
+  test/  ...
 ```
 
-Set all paths and image/model/training parameters in `config.yaml`.
+`data.data_root` is the base directory; the `folder` entries may be absolute
+or relative to it. Images are loaded once into RAM as `uint8` arrays (use
+`data.max_side` to downscale very large images, or `null` to keep them at full
+resolution). Training samples random `data.patch_size` patches; validation and
+evaluation use deterministic center crops. Note that the loader batch size is
+twice the model batch size because each batch is split in half. Set all paths
+and image/model/training parameters in `config.yaml`.
 
 ## Install and run
 

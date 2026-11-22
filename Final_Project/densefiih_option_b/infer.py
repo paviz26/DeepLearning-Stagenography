@@ -3,6 +3,7 @@ from PIL import Image
 from pathlib import Path
 import torchvision.transforms.functional as TF
 from models.network import DenseFIIHOptionB
+from dataset import resolve_patch_size
 from utils import resolve_device, save_image_tensor
 
 
@@ -25,7 +26,8 @@ def main():
     model.load_state_dict(state["model"])
     model.eval()
     image = Image.open(args.stego).convert("RGB")
-    image = TF.resize(image, [cfg["data"]["image_size"], cfg["data"]["image_size"]])
+    patch_size = resolve_patch_size(cfg["data"])
+    image = TF.resize(image, [patch_size, patch_size])
     x = TF.to_tensor(image).unsqueeze(0).to(device)
     with torch.no_grad():
         recovered = model.decode(x)
