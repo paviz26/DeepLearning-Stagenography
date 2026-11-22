@@ -57,6 +57,41 @@ class PairedFolderDataset(Dataset):
         return self._load_crop(self.cover_files[ci],rng), self._load_crop(self.secret_files[si],rng)
 
 
+class SharedFolderDataset(Dataset):
+    """Load one folder of images; pairing is performed by splitting batches in half."""
+    def __init__(self, folder, crop=128, train=True, crops_per_image=1, seed=0):
+        self.files=list_images(str(folder))
+        if not self.files:
+            raise FileNotFoundError(f"No images found in shared folder: {folder}")
+        self.folder=str(folder)
+        self.crop=int(crop); self.train=train
+        self.cpi=int(crops_per_image); self.seed=int(seed)
+    def __len__(self):
+        return len(self.files)*self.cpi
+    def __getitem__(self, idx):
+        img=Image.open(self.files[idx//self.cpi]).convert("RGB")
+        w,h=img.size; s=self.crop
+        if min(w,h)<s:
+            scale=s/min(w,h)
+            img=img.resize((math.ceil(w*scale), math.ceil(h*scale)), Image.Resampling.BICUBIC)
+            w,h=img.size
+        if self.train:
+            x=random.randint(0,w-s); y=random.randint(0,h-s)
+        else:
+            x=(w-s)//2; y=(h-s)//2
+        img=img.crop((x,y,x+s,y+s))
+        if self.train and random.random()<0.5:
+            img=img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        arr=np.asarray(img,dtype=np.float32)/255.0
+        return torch.from_numpy(arr).permute(2,0,1).contiguous()
+
+
+def split_cover_secret(batch):
+    """Split a shared-folder batch into equal cover/secret halves."""
+    half=batch.shape[0]//2
+    return batch[:half],batch[half:2*half]
+
+
 def _prob(cfg): return float(cfg.get("probability", 0.0)) if cfg.get("enabled", False) else 0.0
 
 
@@ -188,15 +223,32 @@ def main(config_path="config.yaml"):
         if "scheduler" in state: sched.load_state_dict(state["scheduler"])
         print(f"Resumed explicit checkpoint at epoch {start_epoch}")
 
+    def resolve_folder(folder):
+        folder=Path(folder)
+        if folder.is_absolute():
+            return folder
+        return Path(dcfg.get("data_root",".")).expanduser()/folder
+
     def split_ds(key,train):
-        sc=dcfg[key]; return PairedFolderDataset(sc["cover_dir"],sc.get("secret_dir"),crop,train,
-                                                int(sc.get("crops_per_image",1)),int(cfg.get("seed",42)))
-    train_ds=split_ds("train",True); val_ds=split_ds("val",False)
-    test_ds=split_ds("test",False) if dcfg.get("test") and dcfg["test"].get("cover_dir") else None
+        sc=dcfg[key]
+        if sc.get("folder"):
+            folder=resolve_folder(sc["folder"])
+            ds=SharedFolderDataset(folder,crop,train,int(sc.get("crops_per_image",1)),int(cfg.get("seed",42)))
+            return ds,True
+        ds=PairedFolderDataset(sc["cover_dir"],sc.get("secret_dir"),crop,train,
+                               int(sc.get("crops_per_image",1)),int(cfg.get("seed",42)))
+        return ds,False
+    train_ds,train_shared=split_ds("train",True)
+    val_ds,val_shared=split_ds("val",False)
+    test_result=split_ds("test",False) if dcfg.get("test") and (dcfg["test"].get("folder") or dcfg["test"].get("cover_dir")) else None
+    test_ds,test_shared=test_result if test_result else (None,None)
     workers=int(tcfg.get("workers",4)); bs=int(tcfg.get("batch_size",8))
-    train_dl=DataLoader(train_ds,batch_size=bs,shuffle=True,drop_last=False,num_workers=workers,pin_memory=device.type=="cuda")
-    val_dl=DataLoader(val_ds,batch_size=bs,shuffle=False,num_workers=workers,pin_memory=device.type=="cuda")
-    test_dl=DataLoader(test_ds,batch_size=bs,shuffle=False,num_workers=workers,pin_memory=device.type=="cuda") if test_ds else None
+    train_bs=bs*2 if train_shared else bs
+    val_bs=bs*2 if val_shared else bs
+    test_bs=bs*2 if test_shared else bs
+    train_dl=DataLoader(train_ds,batch_size=train_bs,shuffle=True,drop_last=train_shared,num_workers=workers,pin_memory=device.type=="cuda")
+    val_dl=DataLoader(val_ds,batch_size=val_bs,shuffle=False,drop_last=False,num_workers=workers,pin_memory=device.type=="cuda")
+    test_dl=DataLoader(test_ds,batch_size=test_bs,shuffle=False,drop_last=False,num_workers=workers,pin_memory=device.type=="cuda") if test_ds else None
     csv_path=metrics_dir/"training.csv"; fields=["epoch","train_loss","val_loss","val_stego_psnr","val_recovery_psnr","val_stego_ssim","val_recovery_ssim","lr"]
     if not resume or not csv_path.exists():
         with open(csv_path,"w",newline="") as f: csv.DictWriter(f,fieldnames=fields).writeheader()
@@ -204,9 +256,15 @@ def main(config_path="config.yaml"):
         rows=list(csv.DictReader(open(csv_path))); rows=[r for r in rows if int(r["epoch"])<start_epoch]
         with open(csv_path,"w",newline="") as f: w=csv.DictWriter(f,fieldnames=fields); w.writeheader(); w.writerows(rows)
 
-    def pass_loader(loader,training,epoch=0):
+    def pass_loader(loader,training,shared=False,epoch=0):
         model.train(training); sums={}; n=0; all_ps=[]; sample=None
-        for cover,secret in loader:
+        for batch in loader:
+            if shared:
+                cover,secret=split_cover_secret(batch)
+                if cover.shape[0]==0:
+                    continue
+            else:
+                cover,secret=batch
             cover=cover.to(device,non_blocking=True); secret=secret.to(device,non_blocking=True)
             if training: opt.zero_grad(set_to_none=True)
             with torch.autocast(device_type=device.type,dtype=amp_dtype,enabled=amp):
@@ -234,7 +292,7 @@ def main(config_path="config.yaml"):
     epochs=int(tcfg.get("epochs",100)); patience=int(tcfg.get("patience",15)); save_every=int(tcfg.get("save_every",5))
     try:
         for epoch in range(start_epoch,epochs):
-            tic=time.time(); tr,_=pass_loader(train_dl,True,epoch); va,sample=pass_loader(val_dl,False,epoch)
+            tic=time.time(); tr,_=pass_loader(train_dl,True,train_shared,epoch); va,sample=pass_loader(val_dl,False,val_shared,epoch)
             sched.step(va["recovery_psnr"]); lr=opt.param_groups[0]["lr"]
             row={"epoch":epoch,"train_loss":tr["loss"],"val_loss":va["loss"],"val_stego_psnr":va["stego_psnr"],"val_recovery_psnr":va["recovery_psnr"],"val_stego_ssim":va["stego_ssim"],"val_recovery_ssim":va["recovery_ssim"],"lr":lr}
             with open(csv_path,"a",newline="") as f: csv.DictWriter(f,fieldnames=fields).writerow(row)
@@ -258,7 +316,7 @@ def main(config_path="config.yaml"):
         best_path=ckpt_dir/"best.pt"
         if best_path.exists():
             state=torch.load(best_path,map_location=device,weights_only=False); model.load_state_dict(state["model"])
-        te,_=pass_loader(test_dl,False)
+        te,_=pass_loader(test_dl,False,test_shared)
         (metrics_dir/"test_metrics.json").write_text(json.dumps(te,indent=2)); print("Test:",te)
     print(f"Finished. Outputs are in {root.resolve()}")
 

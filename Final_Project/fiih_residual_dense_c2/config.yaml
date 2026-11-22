@@ -4,7 +4,7 @@ output_dir: results
 model:
   architecture: mdf_fiih
   feature_mode: mfi_multilevel
-  blocks: 8
+  blocks: 12
   clamp: 2.0
   growth: 16
   sign: minus
@@ -12,17 +12,17 @@ model:
 
 data:
   crop_size: 128                 # Must be divisible by 16 for differentiable JPEG.
+  data_root: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank"
+  # One folder per split: each batch is split in half (first cover, second secret).
+  # Folder names are resolved under data_root unless they are absolute paths.
   train:
-    cover_dir: ./data/train
-    secret_dir: ./data/train     # May be a separate directory.
+    folder: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_train_HR"
     crops_per_image: 8
   val:
-    cover_dir: ./data/val
-    secret_dir: ./data/val
+    folder: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_valid_HR"
     crops_per_image: 1
   test:
-    cover_dir: ./data/test
-    secret_dir: ./data/test
+    folder: "/run/media/ankur/Data/Ankur/Github/DeepLearning-Stagenography/dataset/DIV2K/prepared_ank/DIV2K_test_HR_created"
     crops_per_image: 1
 
 training:
@@ -31,7 +31,7 @@ training:
   epochs: 150
   batch_size: 4
   workers: 4
-  learning_rate: 0.0002
+  learning_rate: 0.0004
   weight_decay: 0.0
   grad_clip: 1.0
   patience: 20
