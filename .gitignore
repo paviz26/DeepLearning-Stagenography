@@ -225,3 +225,4 @@ __marimo__/
 /Assignment 3/PRIS/runs/
 /Assignment 3/PRIS/results/
 *.pt
+*.csv
