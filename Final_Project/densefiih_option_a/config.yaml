@@ -74,19 +74,19 @@ distortion:
     std_max: 0.025
   jpeg:
     enabled: true
-    probability: 0.30
+    probability: 0.40
     quality_min: 20
     quality_max: 90
   dropout:
     enabled: true
-    probability: 0.20
+    probability: 0.30
     max_fraction: 0.10
     # Paper's field-pixel filling is used at receiver for detected dropped pixels.
     field_size: 4                # 4 or 9
   # The paper's primary robustness experiments focus on Gaussian, JPEG and dropout.
   brightness_contrast:
     enabled: false
-    probability: 0.10
+    probability: 0.20
     brightness: 0.05
     contrast_min: 0.9
     contrast_max: 1.1

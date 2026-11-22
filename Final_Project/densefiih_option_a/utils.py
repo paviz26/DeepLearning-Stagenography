@@ -2,7 +2,7 @@ import csv, random
 from pathlib import Path
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -39,6 +39,32 @@ def save_tensor_image(x, path):
     x = x.detach().float().cpu().clamp(0, 1)
     arr = (x.permute(1,2,0).numpy() * 255).round().astype("uint8")
     Image.fromarray(arr).save(path)
+
+
+def save_sample_comparison(cover, secret, stego, recovered, path):
+    images = []
+    for tensor in (cover, secret, stego, recovered):
+        tensor = tensor.detach().float().cpu().clamp(0, 1)
+        arr = (tensor.permute(1, 2, 0).numpy() * 255).round().astype("uint8")
+        images.append(Image.fromarray(arr))
+
+    labels = ("Original Image", "Secret Image", "Stego Image", "Recovered Secret")
+    width, height = images[0].size
+    label_height = 24
+    comparison = Image.new("RGB", (width * len(images), height + label_height), "white")
+    draw = ImageDraw.Draw(comparison)
+    font = ImageFont.load_default()
+
+    for index, (image, label) in enumerate(zip(images, labels)):
+        if image.size != (width, height):
+            image = image.resize((width, height))
+        x = index * width
+        comparison.paste(image, (x, 0))
+        text_width = draw.textbbox((0, 0), label, font=font)[2]
+        draw.text((x + (width - text_width) // 2, height + 5), label,
+                  fill="black", font=font)
+
+    comparison.save(path)
 
 
 def append_metrics(path, row):

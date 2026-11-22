@@ -110,7 +110,9 @@ python infer.py --config config.yaml \
 - `results/checkpoints`: latest, best, periodic and early-stopped checkpoints
 - `results/metrics`: CSV training/evaluation metrics
 - `results/plots`: training/validation curves
-- `results/samples`: cover, secret, stego and recovered samples
+- `results/samples`: one labeled four-panel comparison image per epoch, plus
+  individual cover, secret, stego and recovered samples at each `sample_every`
+  interval
 
 ## Distortion notes
 

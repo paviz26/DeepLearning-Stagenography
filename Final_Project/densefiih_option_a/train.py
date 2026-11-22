@@ -10,8 +10,8 @@ from models.network import FIIHDenseJIN
 from distortions import apply_channel_attack
 from losses import compute_losses, psnr
 from utils import (seed_everything, device_from_config, dtype_from_config,
-                   append_metrics, plot_csv, save_tensor_image, save_checkpoint,
-                   prune_checkpoints)
+                   append_metrics, plot_csv, save_tensor_image,
+                   save_sample_comparison, save_checkpoint, prune_checkpoints)
 
 
 def build_model(cfg):
@@ -214,14 +214,18 @@ def main():
             save_checkpoint(ckpt_dir / f"epoch_{epoch:05d}.pt", state)
             prune_checkpoints(ckpt_dir, cfg["checkpoint"]["keep_last"])
 
+        model.eval()
+        sample = next(iter(val_loader))
+        c = sample["cover"].to(device)
+        s = sample["secret"].to(device)
+        with torch.no_grad():
+            st, _ = model.encode(c, s)
+            rec = model.decode(st, c)
+        save_sample_comparison(
+            c[0], s[0], st[0], rec[0],
+            samples_dir / f"epoch_{epoch:05d}_comparison.png"
+        )
         if epoch % cfg["training"]["sample_every"] == 0:
-            model.eval()
-            sample = next(iter(val_loader))
-            c = sample["cover"].to(device)
-            s = sample["secret"].to(device)
-            with torch.no_grad():
-                st, _ = model.encode(c, s)
-                rec = model.decode(st, c)
             save_tensor_image(c[0], samples_dir / f"epoch_{epoch:05d}_cover.png")
             save_tensor_image(s[0], samples_dir / f"epoch_{epoch:05d}_secret.png")
             save_tensor_image(st[0], samples_dir / f"epoch_{epoch:05d}_stego.png")
