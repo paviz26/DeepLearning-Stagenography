@@ -27,9 +27,9 @@ data:
 
 training:
   device: auto                   # auto | cpu | cuda
-  precision: float32             # float32 | float16 | bfloat16
+  precision: bfloat16             # float32 | float16 | bfloat16
   epochs: 150
-  batch_size: 4
+  batch_size: 8
   workers: 4
   learning_rate: 0.0004
   weight_decay: 0.0

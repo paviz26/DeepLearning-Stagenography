@@ -12,6 +12,9 @@ import torch.nn.functional as F
 # ---------------------------------------------------------------- Gaussian / dropout
 def random_dropout(x, ratio):
     """Randomly zero whole pixel positions. Returns (dropped, mask) with mask=1 for kept pixels."""
+    ratio = float(ratio)
+    if not 0.0 <= ratio <= 1.0:
+        raise ValueError(f"dropout ratio must be between 0 and 1, got {ratio}")
     b, _, h, w = x.shape
     mask = (torch.rand(b, 1, h, w, device=x.device) >= ratio).to(x.dtype)
     return x * mask, mask

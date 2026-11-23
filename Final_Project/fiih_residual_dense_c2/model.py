@@ -91,10 +91,12 @@ class UpsamplingConvBranch(nn.Module):
     def __init__(self, channels: int, hidden: int | None = None):
         super().__init__()
         hidden = hidden or channels
+        def group_count(width):
+            return next(groups for groups in range(min(8, width), 0, -1) if width % groups == 0)
         self.conv1 = nn.Conv2d(channels, hidden, 3, padding=1)
-        self.norm1 = nn.GroupNorm(min(8, hidden), hidden)
+        self.norm1 = nn.GroupNorm(group_count(hidden), hidden)
         self.conv2 = nn.Conv2d(hidden, channels, 3, padding=1)
-        self.norm2 = nn.GroupNorm(min(8, channels), channels)
+        self.norm2 = nn.GroupNorm(group_count(channels), channels)
         self.act = nn.LeakyReLU(0.2, inplace=False)
         nn.init.kaiming_normal_(self.conv1.weight, a=0.2, nonlinearity="leaky_relu")
         nn.init.zeros_(self.conv1.bias)
@@ -163,13 +165,16 @@ class InvBlock(nn.Module):
         return torch.exp(self.clamp * 2 * (torch.sigmoid(s) - 0.5))
 
     def forward(self, u1, u2):
-        u1 = u1 + self._sub(self.phi, u2)
-        u2 = u2 * self._scale(self._sub(self.rho, u1)) + self._sub(self.theta, u1)
+        with torch.autocast(device_type=u1.device.type, enabled=False):
+            u1 = u1.float() + self._sub(self.phi, u2).float()
+            u2 = u2.float() * self._scale(self._sub(self.rho, u1).float()) + self._sub(self.theta, u1).float()
         return u1, u2
 
     def inverse(self, u1, u2):
-        u2 = (u2 - self._sub(self.theta, u1)) / self._scale(self._sub(self.rho, u1))
-        u1 = u1 - self._sub(self.phi, u2)
+        with torch.autocast(device_type=u1.device.type, enabled=False):
+            u1, u2 = u1.float(), u2.float()
+            u2 = (u2 - self._sub(self.theta, u1).float()) / self._scale(self._sub(self.rho, u1).float())
+            u1 = u1 - self._sub(self.phi, u2).float()
         return u1, u2
 
 

@@ -108,7 +108,7 @@ The exact subband ordering and scaling in `wavelet.py` are part of the model def
 
 ### 2.2 Coupling stack and hiding residual
 
-`FIIH.blocks` is an ordered `nn.ModuleList` containing `model.blocks` instances of `InvBlock`. The default in `config.yaml` is 8 blocks for this MDF-FIIH configuration.
+`FIIH.blocks` is an ordered `nn.ModuleList` containing `model.blocks` instances of `InvBlock`. `FIIH` itself defaults to 16 blocks; the supplied `config.yaml` selects 12.
 
 Each block transforms `(u1, u2)` while preserving their shapes. After the last block:
 
@@ -316,7 +316,7 @@ Implementation details:
 
 The interpolation is explicitly targeted to `x.shape[-2:]`, so odd spatial dimensions do not cause a shape mismatch at the branch output. With the zero-initialized second convolution, this branch initially returns `x`.
 
-**GroupNorm constraint:** the code sets the number of groups to `min(8, channels)`. The channel count must be divisible by this group count. The current FIIH coupling input width is six channels, for which the selected group count is six and is valid.
+**GroupNorm constraint:** the code selects the largest group count at most 8 that divides the channel width. This supports arbitrary positive channel widths, including the current six-channel coupling input.
 
 ### 4.3 Feature fusion head
 

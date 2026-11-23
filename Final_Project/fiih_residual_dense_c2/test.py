@@ -18,7 +18,7 @@ def test_invertibility():
     err=(rec-x).abs().max().item()
     print("MDF-FIIH inverse max error:",err)
     assert err<1e-8
-    assert dwt(iwt(dwt(x))).shape==dwt(x).shape
+    torch.testing.assert_close(iwt(dwt(x)), x, rtol=0, atol=1e-12)
 
 
 def test_field_fill_shapes():

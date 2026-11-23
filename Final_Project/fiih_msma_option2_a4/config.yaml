@@ -28,8 +28,8 @@ model:
 
 training:
   epochs: 130
-  batch_size: 16              # must be even: half covers, half secrets
-  learning_rate: 0.0002
+  batch_size: 4              # must be even: half covers, half secrets
+  learning_rate: 0.00002
   optimizer: adam
   weight_decay: 0.0
   scheduler:

@@ -244,7 +244,7 @@ def main(config_path="config.yaml"):
             folder=resolve_folder(sc["folder"])
             ds=SharedFolderDataset(folder,crop,train,int(sc.get("crops_per_image",1)),int(cfg.get("seed",42)))
             return ds,True
-        ds=PairedFolderDataset(sc["cover_dir"],sc.get("secret_dir"),crop,train,
+        ds=PairedFolderDataset(resolve_folder(sc["cover_dir"]),resolve_folder(sc["secret_dir"]) if sc.get("secret_dir") else None,crop,train,
                                int(sc.get("crops_per_image",1)),int(cfg.get("seed",42)))
         return ds,False
     train_ds,train_shared=split_ds("train",True)

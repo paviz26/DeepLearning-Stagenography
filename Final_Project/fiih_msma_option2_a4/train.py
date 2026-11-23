@@ -14,7 +14,9 @@ from viz import save_panel
 
 
 def seed_everything(seed):
-    random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
+    random.seed(seed);
+    np.random.seed(seed);
+    torch.manual_seed(seed)
     if torch.cuda.is_available(): torch.cuda.manual_seed_all(seed)
 
 
@@ -87,18 +89,25 @@ def evaluate(model, images, cfg, device, precision_dtype, attack="none", jpeg_mo
     model.eval()
     bs = cfg["training"]["batch_size"] // 2
     metrics = {k: [] for k in ("stego_psnr", "stego_ssim", "secret_psnr", "secret_ssim")}
-    for start in range(0, len(images) - bs + 1, bs):
-        cover = images[start:start+bs].to(device)
-        secret = images.roll(1, 0)[start:start+bs].to(device)
+    if len(images) < 2:
+        raise RuntimeError("Validation/test set must contain at least two images for distinct cover/secret pairs.")
+    # A one-position cyclic shift is a deterministic derangement: every cover has
+    # a different secret, including the first and last samples. Keep this pairing
+    # fixed across validation calls so metric changes are comparable.
+    secret_indices = torch.roll(torch.arange(len(images)), shifts=1, dims=0)
+    for start in range(0, len(images), bs):
+        stop = min(start + bs, len(images))
+        cover = images[start:stop].to(device)
+        secret = images[secret_indices[start:stop]].to(device)
         stego, rec, _, _ = forward_batch(model, cover, secret, cfg, precision_dtype, device, attack, jpeg_mode)
         metrics["stego_psnr"].append(psnr(stego, cover))
-        metrics["stego_ssim"].append(ssim(stego.clamp(0,1), cover, reduce=False))
+        metrics["stego_ssim"].append(ssim(stego.clamp(0, 1), cover, reduce=False))
         metrics["secret_psnr"].append(psnr(rec, secret))
-        metrics["secret_ssim"].append(ssim(rec.clamp(0,1), secret, reduce=False))
+        metrics["secret_ssim"].append(ssim(rec.clamp(0, 1), secret, reduce=False))
     model.train()
     if not metrics["secret_psnr"]:
         raise RuntimeError("Validation/test set is too small for one validation batch.")
-    return {k: torch.cat(v).mean().item() for k,v in metrics.items()}
+    return {k: torch.cat(v).mean().item() for k, v in metrics.items()}
 
 
 def plot_metrics(csv_path, out_dir):
@@ -114,8 +123,15 @@ def plot_metrics(csv_path, out_dir):
         ("val_stego_psnr_attacked", "Validation stego PSNR", "stego_psnr.png"),
         ("val_secret_ssim_attacked", "Validation secret SSIM", "secret_ssim.png")]:
         vals = [float(r[key]) if r[key] else float("nan") for r in rows]
-        plt.figure(); plt.plot(epochs, vals); plt.xlabel("Epoch"); plt.ylabel(key); plt.title(title)
-        plt.grid(True, alpha=.3); plt.tight_layout(); plt.savefig(Path(out_dir)/filename, dpi=150); plt.close()
+        plt.figure();
+        plt.plot(epochs, vals);
+        plt.xlabel("Epoch");
+        plt.ylabel(key);
+        plt.title(title)
+        plt.grid(True, alpha=.3);
+        plt.tight_layout();
+        plt.savefig(Path(out_dir) / filename, dpi=150);
+        plt.close()
 
 
 def save_checkpoint(path, model, optimizer, scheduler, scaler, epoch, best, bad, cfg, precision):
@@ -128,7 +144,9 @@ def save_checkpoint(path, model, optimizer, scheduler, scaler, epoch, best, bad,
         "torch_rng": torch.get_rng_state(),
         "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
     }
-    tmp = str(path) + ".tmp"; torch.save(state, tmp); os.replace(tmp, path)
+    tmp = str(path) + ".tmp";
+    torch.save(state, tmp);
+    os.replace(tmp, path)
 
 
 def main():
@@ -144,7 +162,7 @@ def main():
                           else "cpu" if device_name == "auto" else device_name)
     precision_dtype, use_scaler, precision = precision_policy(cfg["precision"], device)
     root = Path(cfg["results_dir"])
-    dirs = {name: root/name for name in ("checkpoints", "metrics", "plots", "samples")}
+    dirs = {name: root / name for name in ("checkpoints", "metrics", "plots", "samples")}
     for p in dirs.values(): p.mkdir(parents=True, exist_ok=True)
 
     dcfg, mcfg, tcfg = cfg["data"], cfg["model"], cfg["training"]
@@ -177,7 +195,7 @@ def main():
         raise ValueError("training.scheduler.type must be step or none")
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
 
-    latest = dirs["checkpoints"]/"latest.pt"
+    latest = dirs["checkpoints"] / "latest.pt"
     resume_mode = args.resume or ("auto" if tcfg.get("resume", "auto") == "auto" else "no")
     start_epoch, best, bad = 0, -float("inf"), 0
     if resume_mode in ("auto", "yes") and latest.exists():
@@ -186,8 +204,10 @@ def main():
         optimizer.load_state_dict(ck["optimizer"])
         if scheduler and ck.get("scheduler"): scheduler.load_state_dict(ck["scheduler"])
         if ck.get("scaler"): scaler.load_state_dict(ck["scaler"])
-        start_epoch, best, bad = ck["epoch"]+1, ck["best_metric"], ck["bad_validations"]
-        random.setstate(ck["python_rng"]); np.random.set_state(ck["numpy_rng"]); torch.set_rng_state(ck["torch_rng"].cpu())
+        start_epoch, best, bad = ck["epoch"] + 1, ck["best_metric"], ck["bad_validations"]
+        random.setstate(ck["python_rng"]);
+        np.random.set_state(ck["numpy_rng"]);
+        torch.set_rng_state(ck["torch_rng"].cpu())
         if torch.cuda.is_available() and ck.get("cuda_rng"):
             torch.cuda.set_rng_state_all([state.cpu() for state in ck["cuda_rng"]])
         print(f"Resumed automatically from {latest} at epoch {start_epoch}.")
@@ -196,93 +216,122 @@ def main():
 
     train_ds = CropDataset(dcfg["train_dir"], dcfg["crop_size"], dcfg["crops_per_image"], train=True)
     train_dl = DataLoader(train_ds, batch_size=tcfg["batch_size"], shuffle=True, drop_last=True,
-                          num_workers=dcfg["workers"], pin_memory=bool(dcfg["pin_memory"] and device.type=="cuda"))
+                          num_workers=dcfg["workers"], pin_memory=bool(dcfg["pin_memory"] and device.type == "cuda"))
     val_x = load_all(dcfg["val_dir"], dcfg["crop_size"])
-    metrics_file = dirs["metrics"]/"metrics.csv"
-    columns = ["epoch","train_loss","val_stego_psnr_clean","val_secret_psnr_clean",
-               "val_stego_psnr_attacked","val_stego_ssim_attacked","val_secret_psnr_attacked","val_secret_ssim_attacked","lr"]
+    metrics_file = dirs["metrics"] / "metrics.csv"
+    columns = ["epoch", "train_loss", "val_stego_psnr_clean", "val_secret_psnr_clean",
+               "val_stego_psnr_attacked", "val_stego_ssim_attacked", "val_secret_psnr_attacked",
+               "val_secret_ssim_attacked", "lr"]
     existing = []
     if metrics_file.exists() and start_epoch:
         existing = [r for r in csv.DictReader(open(metrics_file)) if int(r["epoch"]) < start_epoch]
     with open(metrics_file, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=columns); writer.writeheader(); writer.writerows(existing)
+        writer = csv.DictWriter(f, fieldnames=columns);
+        writer.writeheader();
+        writer.writerows(existing)
 
     print(f"Device={device}, precision={precision}, params={sum(p.numel() for p in model.parameters()):,}")
     for epoch in range(start_epoch, tcfg["epochs"]):
-        model.train(); losses=[]; t0=time.time()
+        model.train();
+        losses = [];
+        residual_rms_values = []
+        clipping_fraction_values = []
+        t0 = time.time()
         try:
             for imgs in train_dl:
                 imgs = imgs.to(device, non_blocking=True)
-                half = imgs.shape[0]//2
-                cover, secret = imgs[:half], imgs[half:2*half]
+                half = imgs.shape[0] // 2
+                cover, secret = imgs[:half], imgs[half:2 * half]
                 stego, rec, used_attack, strength = forward_batch(model, cover, secret, cfg, precision_dtype, device)
+                # Recover the exact embedding residual from the returned stego;
+                # do not run the invertible hiding network a second time.
+                residual = model.residual(cover, stego)
+                residual_rms_values.append(residual.detach().float().square().mean().sqrt().item())
+                clipping_fraction_values.append(
+                    ((stego.detach() < 0) | (stego.detach() > 1)).float().mean().item())
                 loss, _ = fiih_loss(cover, stego, secret, rec, tuple(tcfg["loss_weights"]))
                 if not torch.isfinite(loss):
-                    optimizer.zero_grad(set_to_none=True); continue
+                    optimizer.zero_grad(set_to_none=True);
+                    continue
                 optimizer.zero_grad(set_to_none=True)
                 scaler.scale(loss).backward()
                 if use_scaler: scaler.unscale_(optimizer)
                 if tcfg["gradient_clip"] > 0:
                     torch.nn.utils.clip_grad_norm_(model.parameters(), tcfg["gradient_clip"])
-                scaler.step(optimizer); scaler.update()
+                scaler.step(optimizer);
+                scaler.update()
                 losses.append(loss.detach().float().item())
         except KeyboardInterrupt:
             # Save the current weights/optimizer state. Resume restarts this epoch's data
             # iterator, but retains every optimizer update completed before interruption.
             save_checkpoint(latest, model, optimizer, scheduler, scaler, epoch - 1, best, bad, cfg, precision)
-            print(f"Interrupted in epoch {epoch+1}; saved resumable state to {latest}.")
+            print(f"Interrupted in epoch {epoch + 1}; saved resumable state to {latest}.")
             return
         if scheduler: scheduler.step()
         train_loss = float(np.mean(losses)) if losses else float("nan")
+        residual_rms = float(np.mean(residual_rms_values)) if residual_rms_values else float("nan")
+        clipping_fraction = float(np.mean(clipping_fraction_values)) if clipping_fraction_values else float("nan")
         clean = evaluate(model, val_x, cfg, device, precision_dtype, "none", cfg["channel"]["jpeg_mode"])
         val_attack = cfg["channel"]["validation_attack"]
         if val_attack == "mixed":
             attacked = evaluate(model, val_x, cfg, device, precision_dtype, "mixed", cfg["channel"]["jpeg_mode"])
         else:
             attacked = evaluate(model, val_x, cfg, device, precision_dtype, val_attack, cfg["channel"]["jpeg_mode"])
-        row = {"epoch":epoch, "train_loss":train_loss,
-               "val_stego_psnr_clean":clean["stego_psnr"], "val_secret_psnr_clean":clean["secret_psnr"],
-               "val_stego_psnr_attacked":attacked["stego_psnr"], "val_stego_ssim_attacked":attacked["stego_ssim"],
-               "val_secret_psnr_attacked":attacked["secret_psnr"], "val_secret_ssim_attacked":attacked["secret_ssim"],
-               "lr":optimizer.param_groups[0]["lr"]}
+        row = {"epoch": epoch, "train_loss": train_loss,
+               "val_stego_psnr_clean": clean["stego_psnr"], "val_secret_psnr_clean": clean["secret_psnr"],
+               "val_stego_psnr_attacked": attacked["stego_psnr"], "val_stego_ssim_attacked": attacked["stego_ssim"],
+               "val_secret_psnr_attacked": attacked["secret_psnr"], "val_secret_ssim_attacked": attacked["secret_ssim"],
+               "lr": optimizer.param_groups[0]["lr"]}
         with open(metrics_file, "a", newline="") as f:
-            writer=csv.DictWriter(f, fieldnames=columns); writer.writerow(row)
+            writer = csv.DictWriter(f, fieldnames=columns);
+            writer.writerow(row)
         plot_metrics(metrics_file, dirs["plots"])
-        print(f"Epoch {epoch+1}/{tcfg['epochs']} loss={train_loss:.5f} "
+        print(f"Epoch {epoch + 1}/{tcfg['epochs']} loss={train_loss:.5f} "
               f"val secret PSNR={attacked['secret_psnr']:.2f} dB ({val_attack}) "
-              f"elapsed={time.time()-t0:.1f}s", flush=True)
+              f"residual RMS={residual_rms:.5f} stego clipping={clipping_fraction:.2%} "
+              f"elapsed={time.time() - t0:.1f}s", flush=True)
 
         monitor = tcfg["monitor"]
         score = float(row[monitor])
         if score > best + tcfg["min_delta"]:
             best, bad = score, 0
-            save_checkpoint(dirs["checkpoints"]/"best.pt", model, optimizer, scheduler, scaler, epoch, best, bad, cfg, precision)
+            save_checkpoint(dirs["checkpoints"] / "best.pt", model, optimizer, scheduler, scaler, epoch, best, bad, cfg,
+                            precision)
         else:
             bad += 1
         save_checkpoint(latest, model, optimizer, scheduler, scaler, epoch, best, bad, cfg, precision)
-        if tcfg["checkpoint_every"] > 0 and (epoch+1) % tcfg["checkpoint_every"] == 0:
-            save_checkpoint(dirs["checkpoints"]/f"epoch_{epoch+1:04d}.pt", model, optimizer, scheduler, scaler, epoch, best, bad, cfg, precision)
-        if tcfg["save_samples_every"] > 0 and (epoch+1) % tcfg["save_samples_every"] == 0:
+        if tcfg["checkpoint_every"] > 0 and (epoch + 1) % tcfg["checkpoint_every"] == 0:
+            save_checkpoint(dirs["checkpoints"] / f"epoch_{epoch + 1:04d}.pt", model, optimizer, scheduler, scaler,
+                            epoch, best, bad, cfg, precision)
+        if tcfg["save_samples_every"] > 0 and (epoch + 1) % tcfg["save_samples_every"] == 0:
             model.eval()
-            n=min(4,len(val_x)); cover=val_x[:n].to(device); secret=val_x.roll(1,0)[:n].to(device)
+            n = min(4, len(val_x));
+            cover = val_x[:n].to(device);
+            sample_indices = torch.roll(torch.arange(len(val_x)), shifts=1, dims=0)[:n]
+            secret = val_x[sample_indices].to(device)
             with torch.no_grad():
-                stego, rec, _, _=forward_batch(model,cover,secret,cfg,precision_dtype,device,val_attack,cfg["channel"]["jpeg_mode"])
-            sample_dir=dirs["samples"]/f"epoch_{epoch+1:04d}"; sample_dir.mkdir(exist_ok=True)
-            save_panel(str(sample_dir/"panel.png"),cover,secret,stego,rec,rec_label=f"Recovered ({val_attack})")
+                stego, rec, _, _ = forward_batch(model, cover, secret, cfg, precision_dtype, device, val_attack,
+                                                 cfg["channel"]["jpeg_mode"])
+            sample_dir = dirs["samples"] / f"epoch_{epoch + 1:04d}";
+            sample_dir.mkdir(exist_ok=True)
+            save_panel(str(sample_dir / "panel.png"), cover, secret, stego, rec, rec_label=f"Recovered ({val_attack})")
         if tcfg["patience"] > 0 and bad >= tcfg["patience"]:
-            print(f"Early stopping: no improvement for {bad} validation(s)."); break
+            print(f"Early stopping: no improvement for {bad} validation(s).");
+            break
 
     if dcfg.get("test_dir"):
-        test_x=load_all(dcfg["test_dir"],dcfg["crop_size"])
-        best_path=dirs["checkpoints"]/"best.pt"
+        test_x = load_all(dcfg["test_dir"], dcfg["crop_size"])
+        best_path = dirs["checkpoints"] / "best.pt"
         if best_path.exists():
-            best_ck=torch.load(best_path,map_location=device,weights_only=False); model.load_state_dict(best_ck["model"])
-        test_clean=evaluate(model,test_x,cfg,device,precision_dtype,"none",cfg["channel"]["jpeg_mode"])
+            best_ck = torch.load(best_path, map_location=device, weights_only=False);
+            model.load_state_dict(best_ck["model"])
+        test_clean = evaluate(model, test_x, cfg, device, precision_dtype, "none", cfg["channel"]["jpeg_mode"])
         test_mode = cfg["channel"]["validation_attack"]
-        test_attack=evaluate(model,test_x,cfg,device,precision_dtype,test_mode,cfg["channel"]["jpeg_mode"])
-        with open(dirs["metrics"]/"test_metrics.txt","w") as f:
-            f.write("CLEAN\\n"+str(test_clean)+"\\nATTACKED\\n"+str(test_attack)+"\\n")
-        print("Final test metrics:",test_clean,test_attack)
+        test_attack = evaluate(model, test_x, cfg, device, precision_dtype, test_mode, cfg["channel"]["jpeg_mode"])
+        with open(dirs["metrics"] / "test_metrics.txt", "w") as f:
+            f.write("CLEAN\\n" + str(test_clean) + "\\nATTACKED\\n" + str(test_attack) + "\\n")
+        print("Final test metrics:", test_clean, test_attack)
+
 
 if __name__ == "__main__":
     main()
